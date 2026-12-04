@@ -1,0 +1,52 @@
+# The adopted release's CSIDriver and StorageClasses, with the chart's defaults.
+apiVersion: storage.k8s.io/v1
+kind: CSIDriver
+metadata:
+  name: org.democratic-csi.nfs
+spec:
+  attachRequired: true
+  podInfoOnMount: true
+  fsGroupPolicy: ReadWriteOnceWithFSType
+  volumeLifecycleModes:
+    - Persistent
+---
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: example-nfs
+provisioner: org.democratic-csi.nfs
+reclaimPolicy: Delete
+allowVolumeExpansion: true
+volumeBindingMode: Immediate
+parameters:
+  fsType: nfs
+mountOptions:
+  - noatime
+  - nfsvers=4
+---
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: example-nfs3
+provisioner: org.democratic-csi.nfs
+parameters:
+  fsType: nfs
+mountOptions:
+  - noatime
+  - nfsvers=3
+---
+# One binding grants the privileged SCC to the service accounts of every instance.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: system:openshift:scc:privileged
+  namespace: democratic-csi
+subjects:
+  - kind: ServiceAccount
+    name: democratic-csi-nfs-controller-sa
+  - kind: ServiceAccount
+    name: democratic-csi-nfs-node-sa
+  - kind: ServiceAccount
+    name: democratic-csi-iscsi-controller-sa
+  - kind: ServiceAccount
+    name: democratic-csi-iscsi-node-sa

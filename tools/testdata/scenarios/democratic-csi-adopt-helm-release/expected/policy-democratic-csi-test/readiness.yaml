@@ -1,0 +1,27 @@
+# The inform test policy asserts every managed instance and class.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: democratic-csi-nfs-controller
+  namespace: democratic-csi
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: democratic-csi-iscsi-node
+  namespace: democratic-csi
+---
+apiVersion: storage.k8s.io/v1
+kind: CSIDriver
+metadata:
+  name: org.democratic-csi.iscsi
+---
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: example-nfs3
+---
+apiVersion: snapshot.storage.k8s.io/v1
+kind: VolumeSnapshotClass
+metadata:
+  name: storage-iscsi-snapshot

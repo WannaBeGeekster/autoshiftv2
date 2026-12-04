@@ -1,0 +1,35 @@
+# The example's iSCSI instance, not adopted: selectors say managed-by autoshift, the node pods mount
+# the host iSCSI directories, and its VolumeSnapshotClass renders.
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: democratic-csi-iscsi-node
+  namespace: democratic-csi
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: democratic-csi-iscsi
+      app.kubernetes.io/managed-by: autoshift
+  template:
+    spec:
+      volumes:
+        - name: iscsi-dir
+        - name: iscsi-info
+---
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: storage-iscsi
+provisioner: org.democratic-csi.iscsi
+volumeBindingMode: WaitForFirstConsumer
+parameters:
+  fsType: xfs
+---
+apiVersion: snapshot.storage.k8s.io/v1
+kind: VolumeSnapshotClass
+metadata:
+  name: storage-iscsi-snapshot
+driver: org.democratic-csi.iscsi
+deletionPolicy: Delete
+parameters:
+  detachedSnapshots: 'false'

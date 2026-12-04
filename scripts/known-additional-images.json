@@ -6,6 +6,16 @@
     "ghcr.io/cloudnative-pg/postgresql:17-system-trixie",
     "ghcr.io/cloudnative-pg/postgresql:18-system-trixie"
   ],
+  "democratic-csi": [
+    "ghcr.io/democratic-csi/democratic-csi:v1.9.5",
+    "ghcr.io/democratic-csi/csi-grpc-proxy:v0.5.7",
+    "registry.k8s.io/sig-storage/csi-attacher:v4.4.0",
+    "registry.k8s.io/sig-storage/csi-provisioner:v3.6.0",
+    "registry.k8s.io/sig-storage/csi-resizer:v1.9.0",
+    "registry.k8s.io/sig-storage/csi-snapshotter:v8.2.1",
+    "registry.k8s.io/sig-storage/csi-node-driver-registrar:v2.9.0",
+    "docker.io/busybox:1.37.0"
+  ],
   "openshiftartifactoryha-operator": [
     "registry.connect.redhat.com/jfrog/init:7.104.10",
     "releases-docker.jfrog.io/jfrog/router:7.149.1"

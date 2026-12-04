@@ -1150,6 +1150,42 @@ team deploys into.
 | `local-storage-source`                | string            | `redhat-operators`        | Operator catalog source |
 | `local-storage-source-namespace`      | string            | `openshift-marketplace`   | Catalog namespace |
 
+### democratic-csi
+
+Deploys the democratic-csi Container Storage Interface (CSI) driver for ZFS-based storage such as
+TrueNAS, one driver deployment per entry of `democratic-csi.instances`, modeled on the upstream
+democratic-csi Helm chart: a controller `Deployment`, a node `DaemonSet`, a `CSIDriver`, its
+`StorageClass` and `VolumeSnapshotClass` objects, and their RBAC. NFS, iSCSI, and NVMe over Fabrics
+drivers, through SSH or the TrueNAS API, can run side by side. The driver configuration, which
+holds the storage host and its SSH key or API key, is never set in values: create the `Secret`
+named by `driverConfigSecretName`, key `driver-config-file.yaml`, out of band. With
+`adoptHelmRelease`, an existing release of the chart is taken over in place. Nothing is deleted
+when an entry is removed. An invalid key fails the policy with a message naming the key. See the
+[policy README](../policies/community/democratic-csi/README.md).
+
+| Variable                              | Type              | Default Value             | Notes |
+|---------------------------------------|-------------------|---------------------------|-------|
+| `democratic-csi`                      | bool              | `false`                   | If not set, no driver is deployed |
+
+Configuration keys, set in the `config:` block:
+
+| Key | Type | Default | Notes |
+|---|---|---|---|
+| `democratic-csi.namespace` | string | `democratic-csi` | Created with the `privileged` pod security labels |
+| `democratic-csi.images.<name>` | string | pinned | `driver`, `csiProxy`, `attacher`, `provisioner`, `resizer`, `snapshotter`, `nodeDriverRegistrar`, or `cleanup`. A `:latest` tag is refused |
+| `democratic-csi.instances.<name>` | map or bool | | Required map; `{}` manages none. `<name>` is a DNS-1123 label of at most 49 characters and the prefix of every object name. `false` drops the instance from management |
+| `democratic-csi.instances.<name>.csiDriverName` | string | | Required. Unique in the cluster, for example `org.democratic-csi.nfs` |
+| `democratic-csi.instances.<name>.driver` | string | | Required. The driver type in the driver configuration, for example `freenas-nfs`, `freenas-api-iscsi`, `zfs-generic-nfs`. An `iscsi` or `nvmeof` type adds the host mounts it needs |
+| `democratic-csi.instances.<name>.driverConfigSecretName` | string | | Required. A `Secret` in the namespace with the key `driver-config-file.yaml` |
+| `democratic-csi.instances.<name>.adoptHelmRelease` | bool | `false` | `true` keeps `app.kubernetes.io/managed-by: Helm` in the immutable selectors, to take over a chart release named like the instance |
+| `democratic-csi.instances.<name>.logLevel` | string | `info` | `error`, `warn`, `info`, `verbose`, `debug`, or `silly` |
+| `democratic-csi.instances.<name>.extraCaCerts` | string | (optional) | PEM certificates trusted for the storage API |
+| `democratic-csi.instances.<name>.csiDriver` | map | (optional) | `attachRequired` and `podInfoOnMount`, both `true` by default, and `fsGroupPolicy`, `ReadWriteOnceWithFSType` by default |
+| `democratic-csi.instances.<name>.controller` | map | (optional) | `replicas` (1 to 9, default 1), `nodeSelector`, and `tolerations` |
+| `democratic-csi.instances.<name>.node` | map | (optional) | `hostPID` (default `false`), `mountLocaltime` (default `true`), `nodeSelector`, `tolerations`, and `extraEnv`, a list of `name` and `value` pairs |
+| `democratic-csi.instances.<name>.storageClasses.<class>` | map or bool | (optional) | One `StorageClass`: `default`, `reclaimPolicy` (`Delete`), `allowVolumeExpansion` (`true`), `volumeBindingMode` (`Immediate`), `fsType`, `mountOptions`, and `parameters`. `false` drops it from management. Parameters are immutable after creation |
+| `democratic-csi.instances.<name>.volumeSnapshotClasses.<class>` | map or bool | (optional) | One `VolumeSnapshotClass`: `default`, `deletionPolicy` (`Delete`), and `parameters`. `false` drops it from management |
+
 ### Ansible automation platform
 
 Labels install the operator and select modes. Instance settings live in `config.aap.instance`.

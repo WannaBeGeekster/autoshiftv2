@@ -1,0 +1,65 @@
+# The adopted release: the chart's object names, and the chart's immutable selectors including
+# managed-by: Helm, with the driver image pinned instead of the chart's latest tag.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: democratic-csi-nfs-controller
+  namespace: democratic-csi
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: democratic-csi
+      app.kubernetes.io/instance: democratic-csi-nfs
+      app.kubernetes.io/managed-by: Helm
+      app.kubernetes.io/csi-role: controller
+      app.kubernetes.io/component: controller-linux
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/managed-by: Helm
+    spec:
+      serviceAccountName: democratic-csi-nfs-controller-sa
+      containers:
+        - name: external-attacher
+        - name: external-provisioner
+        - name: external-resizer
+        - name: external-snapshotter
+        - name: csi-driver
+          image: ghcr.io/democratic-csi/democratic-csi:v1.9.5
+          args:
+            - --csi-name=org.democratic-csi.nfs
+            - --server-socket=/csi-data/csi.sock.internal
+        - name: csi-proxy
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: democratic-csi-nfs-node
+  namespace: democratic-csi
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: democratic-csi
+      app.kubernetes.io/instance: democratic-csi-nfs
+      app.kubernetes.io/managed-by: Helm
+      app.kubernetes.io/csi-role: node
+      app.kubernetes.io/component: node-linux
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/managed-by: Helm
+    spec:
+      serviceAccountName: democratic-csi-nfs-node-sa
+      containers:
+        - name: csi-driver
+          image: ghcr.io/democratic-csi/democratic-csi:v1.9.5
+        - name: csi-proxy
+        - name: driver-registrar
+          args:
+            - --kubelet-registration-path=/var/lib/kubelet/plugins/org.democratic-csi.nfs/csi.sock
+        - name: cleanup
+      volumes:
+        - name: config
+          secret:
+            secretName: democratic-csi-nfs-driver-config
+        - name: extra-ca-certs

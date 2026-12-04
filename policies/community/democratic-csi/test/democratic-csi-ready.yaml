@@ -1,0 +1,96 @@
+# Inform only (policy-democratic-csi-test): every instance of config.democratic-csi.instances is up.
+# For each one, the controller Deployment has every replica available, the node DaemonSet has a
+# ready pod on every node it schedules to, the CSIDriver is registered, and every StorageClass and
+# VolumeSnapshotClass exists with this driver as its provisioner. NonCompliant while an image cannot
+# be pulled, the driver configuration Secret is missing (the pods never start), or the driver exits
+# on a configuration it refuses.
+#
+# Validation of config.democratic-csi is the enforcing policy's job (manifests/democratic-csi.yaml);
+# this file reads only the names it asserts, with the same defaults, and skips an entry it cannot
+# read rather than failing. It never names the driver configuration Secret, so an Enforce set on
+# this Policy by hand cannot create an empty one.
+object-templates-raw: |
+  {{hub- $rcm := (lookup "v1" "ConfigMap" .PolicyMetadata.namespace (printf "%s.rendered-config" .ManagedClusterName)) | default dict hub}}
+  {{hub- $cfg := index ($rcm.data | default dict) "config" | default "" | fromYaml hub}}
+  {{hub- if not (kindIs "map" $cfg) hub}}{{hub- $cfg = dict hub}}{{hub- end hub}}
+  {{hub- $dc := index $cfg "democratic-csi" hub}}
+  {{hub- if not (kindIs "map" $dc) hub}}{{hub- $dc = dict hub}}{{hub- end hub}}
+  {{hub- $ns := "democratic-csi" hub}}
+  {{hub- if kindIs "string" (index $dc "namespace") hub}}{{hub- $ns = index $dc "namespace" hub}}{{hub- end hub}}
+  {{hub- $raw := index $dc "instances" hub}}
+  {{hub- if not (kindIs "map" $raw) hub}}{{hub- $raw = dict hub}}{{hub- end hub}}
+  {{hub- $instances := dict hub}}
+  {{hub- range $name, $i := $raw hub}}
+  {{hub- if and (kindIs "map" $i) (kindIs "string" (index $i "csiDriverName")) hub}}
+  {{hub- $replicas := "1" hub}}
+  {{hub- $ctl := index $i "controller" hub}}
+  {{hub- if and (kindIs "map" $ctl) (hasKey $ctl "replicas") hub}}{{hub- $replicas = printf "%v" (index $ctl "replicas") hub}}{{hub- end hub}}
+  {{hub- $classes := list hub}}
+  {{hub- $scRaw := index $i "storageClasses" hub}}
+  {{hub- if kindIs "map" $scRaw hub}}
+  {{hub- range $scName, $sc := $scRaw hub}}{{hub- if kindIs "map" $sc hub}}{{hub- $classes = append $classes $scName hub}}{{hub- end hub}}{{hub- end hub}}
+  {{hub- end hub}}
+  {{hub- $snaps := list hub}}
+  {{hub- $vRaw := index $i "volumeSnapshotClasses" hub}}
+  {{hub- if kindIs "map" $vRaw hub}}
+  {{hub- range $vName, $v := $vRaw hub}}{{hub- if kindIs "map" $v hub}}{{hub- $snaps = append $snaps $vName hub}}{{hub- end hub}}{{hub- end hub}}
+  {{hub- end hub}}
+  {{hub- $_ := set $instances $name (dict "csiDriverName" (index $i "csiDriverName") "replicas" $replicas "storageClasses" $classes "snapshotClasses" $snaps) hub}}
+  {{hub- end hub}}
+  {{hub- end hub}}
+  {{- $hub := {{hub dict "namespace" $ns "instances" $instances | toJson | quote hub}} | fromJson }}
+  {{- /* Always one satisfied assertion, so this ConfigurationPolicy is never empty: the namespace exists. */}}
+  - complianceType: musthave
+    objectDefinition:
+      apiVersion: v1
+      kind: Namespace
+      metadata:
+        name: {{ $hub.namespace | toJson }}
+  {{- range $name, $i := $hub.instances }}
+  {{- $ds := lookup "apps/v1" "DaemonSet" $hub.namespace (printf "%s-node" $name) }}
+  {{- $desired := dig "status" "desiredNumberScheduled" 1 $ds }}
+  - complianceType: musthave
+    objectDefinition:
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata:
+        name: {{ printf "%s-controller" $name | toJson }}
+        namespace: {{ $hub.namespace | toJson }}
+      status:
+        availableReplicas: {{ $i.replicas }}
+        readyReplicas: {{ $i.replicas }}
+  - complianceType: musthave
+    objectDefinition:
+      apiVersion: apps/v1
+      kind: DaemonSet
+      metadata:
+        name: {{ printf "%s-node" $name | toJson }}
+        namespace: {{ $hub.namespace | toJson }}
+      status:
+        numberReady: {{ $desired }}
+        numberAvailable: {{ $desired }}
+  - complianceType: musthave
+    objectDefinition:
+      apiVersion: storage.k8s.io/v1
+      kind: CSIDriver
+      metadata:
+        name: {{ $i.csiDriverName | toJson }}
+  {{- range $scName := $i.storageClasses }}
+  - complianceType: musthave
+    objectDefinition:
+      apiVersion: storage.k8s.io/v1
+      kind: StorageClass
+      metadata:
+        name: {{ $scName | toJson }}
+      provisioner: {{ $i.csiDriverName | toJson }}
+  {{- end }}
+  {{- range $vName := $i.snapshotClasses }}
+  - complianceType: musthave
+    objectDefinition:
+      apiVersion: snapshot.storage.k8s.io/v1
+      kind: VolumeSnapshotClass
+      metadata:
+        name: {{ $vName | toJson }}
+      driver: {{ $i.csiDriverName | toJson }}
+  {{- end }}
+  {{- end }}

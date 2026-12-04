@@ -1,0 +1,931 @@
+# democratic-csi: one CSI driver deployment per entry of config.democratic-csi.instances, modeled
+# on the upstream democratic-csi Helm chart (github.com/democratic-csi/charts, chart 0.15.1):
+# controller Deployment, node DaemonSet, CSIDriver, StorageClasses, optional VolumeSnapshotClasses,
+# ServiceAccounts, ClusterRoles and bindings, and the extra-ca-certs ConfigMap.
+#
+#   config:
+#     democratic-csi:
+#       namespace: democratic-csi              # default; created with privileged pod security
+#       images:                                # optional; each key overrides one pinned default
+#         driver: ghcr.io/democratic-csi/democratic-csi:v1.9.5
+#       instances:                             # required; a map keyed by instance name
+#         democratic-csi-nfs:                  # object name prefix and app.kubernetes.io/instance
+#           csiDriverName: org.democratic-csi.nfs              # required, unique per cluster
+#           driver: freenas-nfs                                # required, as in the driver config
+#           driverConfigSecretName: democratic-csi-nfs-config  # required, created out of band
+#           storageClasses:
+#             nfs:
+#               fsType: nfs
+#               mountOptions: [noatime, nfsvers=4]
+#         retired: false                       # false: not managed (a cluster file can drop one)
+#
+# The driver configuration (storage host, SSH key or API key) is never rendered here: the Secret
+# named by driverConfigSecretName, key driver-config-file.yaml, is created out of band (for example
+# by External Secrets) and only mounted.
+#
+# Maps keyed by name, because AutoShift replaces lists whole when it merges values. Any invalid key
+# or value fails the hub template, every error listed and naming the instance, and nothing is
+# applied. Only validated values reach the managed-cluster template pass, and only as a quoted JSON
+# string.
+#
+# Compliance types: the Deployment, the DaemonSet, the ClusterRoles and the ConfigMap are
+# mustonlyhave for their content, so a changed argument or a removed volume is replaced rather
+# than merged, and musthave for metadata, so labels and annotations set by other tools (including
+# those left by a former Helm release) stay. Everything else is musthave. Objects of a removed
+# instance or class are not deleted.
+#
+# adoptHelmRelease: true keeps app.kubernetes.io/managed-by: Helm in the labels and the immutable
+# selectors, so an existing release of the upstream chart whose release name equals the instance
+# name is taken over in place. See "Adopting a Helm release" in the README.
+#
+# The inform readiness checks are in test/democratic-csi-ready.yaml (Policy policy-democratic-csi-test).
+object-templates-raw: |
+  {{hub- $rcm := (lookup "v1" "ConfigMap" .PolicyMetadata.namespace (printf "%s.rendered-config" .ManagedClusterName)) | default dict hub}}
+  {{hub- if not $rcm hub}}{{hub- fail (printf "democratic-csi: cannot read %s.rendered-config" .ManagedClusterName) hub}}{{hub- end hub}}
+  {{hub- $cfg := index ($rcm.data | default dict) "config" | default "" | fromYaml hub}}
+  {{hub- if not (kindIs "map" $cfg) hub}}{{hub- fail (printf "democratic-csi: config in %s.rendered-config is not a map" .ManagedClusterName) hub}}{{hub- end hub}}
+  {{hub- $dc := index $cfg "democratic-csi" hub}}
+  {{hub- if not (kindIs "map" $dc) hub}}{{hub- fail "democratic-csi: config.democratic-csi is not set or is not a map" hub}}{{hub- end hub}}
+  {{hub- $dnsLabel := "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$" hub}}
+  {{hub- $subdomain := "^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$" hub}}
+  {{hub- $imageRe := "^[a-z0-9][-a-zA-Z0-9._:/@]*[a-zA-Z0-9]$" hub}}
+  {{hub- $envName := "^[-._a-zA-Z][-._a-zA-Z0-9]*$" hub}}
+  {{hub- $drivers := list "freenas-nfs" "freenas-iscsi" "freenas-nvmeof" "freenas-smb" "freenas-api-nfs" "freenas-api-iscsi" "freenas-api-nvmeof" "freenas-api-smb" "truenas-nfs" "truenas-iscsi" "truenas-smb" "truenas-api-nfs" "truenas-api-iscsi" "truenas-api-smb" "zfs-generic-nfs" "zfs-generic-iscsi" "zfs-generic-nvmeof" "zfs-generic-smb" "synology-iscsi" "nfs-client" "smb-client" "lustre-client" "objectivefs" hub}}
+  {{hub- $errs := list hub}}
+  {{hub- range $k, $_ := $dc hub}}{{hub- if not (has $k (list "namespace" "images" "instances")) hub}}{{hub- $errs = append $errs (printf "%s: unknown key" ($k | toJson)) hub}}{{hub- end hub}}{{hub- end hub}}
+  {{hub- $ns := "democratic-csi" hub}}
+  {{hub- if hasKey $dc "namespace" hub}}{{hub- $ns = index $dc "namespace" hub}}{{hub- end hub}}
+  {{hub- if not (and (kindIs "string" $ns) (le (len $ns) 63) (regexMatch $dnsLabel $ns)) hub}}{{hub- $errs = append $errs "namespace: is not a DNS-1123 label" hub}}{{hub- end hub}}
+  {{hub- $images := dict "driver" "ghcr.io/democratic-csi/democratic-csi:v1.9.5" "csiProxy" "ghcr.io/democratic-csi/csi-grpc-proxy:v0.5.7" "attacher" "registry.k8s.io/sig-storage/csi-attacher:v4.4.0" "provisioner" "registry.k8s.io/sig-storage/csi-provisioner:v3.6.0" "resizer" "registry.k8s.io/sig-storage/csi-resizer:v1.9.0" "snapshotter" "registry.k8s.io/sig-storage/csi-snapshotter:v8.2.1" "nodeDriverRegistrar" "registry.k8s.io/sig-storage/csi-node-driver-registrar:v2.9.0" "cleanup" "docker.io/busybox:1.37.0" hub}}
+  {{hub- if hasKey $dc "images" hub}}
+  {{hub- $imgRaw := index $dc "images" hub}}
+  {{hub- if not (kindIs "map" $imgRaw) hub}}
+  {{hub- $errs = append $errs "images: is not a map" hub}}
+  {{hub- else hub}}
+  {{hub- range $k, $v := $imgRaw hub}}
+  {{hub- if not (hasKey $images $k) hub}}
+  {{hub- $errs = append $errs (printf "images: key %s is not one of %s" ($k | toJson) (join ", " (keys $images | sortAlpha))) hub}}
+  {{hub- else if not (and (kindIs "string" $v) (regexMatch $imageRe $v)) hub}}
+  {{hub- $errs = append $errs (printf "images.%s: is not an image reference" $k) hub}}
+  {{hub- else if hasSuffix ":latest" $v hub}}
+  {{hub- $errs = append $errs (printf "images.%s: the latest tag is not allowed; pin a version or a digest" $k) hub}}
+  {{hub- else hub}}
+  {{hub- $_ := set $images $k $v hub}}
+  {{hub- end hub}}
+  {{hub- end hub}}
+  {{hub- end hub}}
+  {{hub- end hub}}
+  {{hub- if not (hasKey $dc "instances") hub}}{{hub- $errs = append $errs "instances: is not set; set it to the driver instances to manage, or to {} to manage none" hub}}{{hub- end hub}}
+  {{hub- $raw := index $dc "instances" hub}}
+  {{hub- if kindIs "invalid" $raw hub}}{{hub- $raw = dict hub}}{{hub- end hub}}
+  {{hub- $instanceKeys := list "csiDriverName" "driver" "driverConfigSecretName" "adoptHelmRelease" "logLevel" "extraCaCerts" "csiDriver" "controller" "node" "storageClasses" "volumeSnapshotClasses" hub}}
+  {{hub- $instances := dict hub}}
+  {{hub- $driverNames := dict hub}}
+  {{hub- $scNames := dict hub}}
+  {{hub- $vscNames := dict hub}}
+  {{hub- if not (kindIs "map" $raw) hub}}
+  {{hub- $errs = append $errs "instances: is not a map keyed by instance name" hub}}
+  {{hub- else hub}}
+  {{hub- range $name, $i := $raw hub}}
+  {{hub- if not (and (le (len $name) 49) (regexMatch $dnsLabel $name)) hub}}
+  {{hub- $errs = append $errs (printf "instances: %s is not a DNS-1123 label of at most 49 characters" ($name | toJson)) hub}}
+  {{hub- else if and (kindIs "bool" $i) (not $i) hub}}
+  {{hub- else if not (kindIs "map" $i) hub}}
+  {{hub- $errs = append $errs (printf "instances.%s: is not a map of instance settings, or false" $name) hub}}
+  {{hub- else hub}}
+  {{hub- $e := list hub}}
+  {{hub- range $k, $_ := $i hub}}{{hub- if not (has $k $instanceKeys) hub}}{{hub- $e = append $e (printf "key %s is not one of %s" ($k | toJson) (join ", " $instanceKeys)) hub}}{{hub- end hub}}{{hub- end hub}}
+  {{hub- $csiName := index $i "csiDriverName" hub}}
+  {{hub- if not (and (kindIs "string" $csiName) (le (len $csiName) 63) (regexMatch $subdomain $csiName)) hub}}
+  {{hub- $e = append $e "csiDriverName: is required and must be a DNS subdomain of at most 63 characters" hub}}
+  {{hub- else if hasKey $driverNames $csiName hub}}
+  {{hub- $e = append $e (printf "csiDriverName: %s is also the CSI driver name of instance %s" $csiName (index $driverNames $csiName)) hub}}
+  {{hub- else hub}}
+  {{hub- $_ := set $driverNames $csiName $name hub}}
+  {{hub- end hub}}
+  {{hub- $driver := index $i "driver" hub}}
+  {{hub- if not (and (kindIs "string" $driver) (has $driver $drivers)) hub}}
+  {{hub- $e = append $e (printf "driver: is required and must be one of %s" (join ", " $drivers)) hub}}
+  {{hub- $driver = "" hub}}
+  {{hub- end hub}}
+  {{hub- $secret := index $i "driverConfigSecretName" hub}}
+  {{hub- if not (and (kindIs "string" $secret) (le (len $secret) 253) (regexMatch $subdomain $secret)) hub}}
+  {{hub- $e = append $e "driverConfigSecretName: is required and must be a Secret name" hub}}
+  {{hub- end hub}}
+  {{hub- $adopt := false hub}}
+  {{hub- if hasKey $i "adoptHelmRelease" hub}}
+  {{hub- if kindIs "bool" (index $i "adoptHelmRelease") hub}}{{hub- $adopt = index $i "adoptHelmRelease" hub}}{{hub- else hub}}{{hub- $e = append $e "adoptHelmRelease: is not true or false" hub}}{{hub- end hub}}
+  {{hub- end hub}}
+  {{hub- $logLevel := "info" hub}}
+  {{hub- if hasKey $i "logLevel" hub}}{{hub- $logLevel = index $i "logLevel" hub}}{{hub- end hub}}
+  {{hub- if not (and (kindIs "string" $logLevel) (has $logLevel (list "error" "warn" "info" "verbose" "debug" "silly"))) hub}}
+  {{hub- $e = append $e "logLevel: is not one of error, warn, info, verbose, debug, silly" hub}}
+  {{hub- end hub}}
+  {{hub- $caCerts := "" hub}}
+  {{hub- if hasKey $i "extraCaCerts" hub}}
+  {{hub- $caCerts = index $i "extraCaCerts" | default "" hub}}
+  {{hub- if not (kindIs "string" $caCerts) hub}}{{hub- $e = append $e "extraCaCerts: is not a string of PEM certificates" hub}}{{hub- end hub}}
+  {{hub- end hub}}
+  {{hub- $attachRequired := true hub}}
+  {{hub- $podInfoOnMount := true hub}}
+  {{hub- $fsGroupPolicy := "ReadWriteOnceWithFSType" hub}}
+  {{hub- if hasKey $i "csiDriver" hub}}
+  {{hub- $cd := index $i "csiDriver" hub}}
+  {{hub- if not (kindIs "map" $cd) hub}}
+  {{hub- $e = append $e "csiDriver: is not a map" hub}}
+  {{hub- else hub}}
+  {{hub- range $k, $_ := $cd hub}}{{hub- if not (has $k (list "attachRequired" "podInfoOnMount" "fsGroupPolicy")) hub}}{{hub- $e = append $e (printf "csiDriver: key %s is not attachRequired, podInfoOnMount or fsGroupPolicy" ($k | toJson)) hub}}{{hub- end hub}}{{hub- end hub}}
+  {{hub- if hasKey $cd "attachRequired" hub}}
+  {{hub- if kindIs "bool" (index $cd "attachRequired") hub}}{{hub- $attachRequired = index $cd "attachRequired" hub}}{{hub- else hub}}{{hub- $e = append $e "csiDriver.attachRequired: is not true or false" hub}}{{hub- end hub}}
+  {{hub- end hub}}
+  {{hub- if hasKey $cd "podInfoOnMount" hub}}
+  {{hub- if kindIs "bool" (index $cd "podInfoOnMount") hub}}{{hub- $podInfoOnMount = index $cd "podInfoOnMount" hub}}{{hub- else hub}}{{hub- $e = append $e "csiDriver.podInfoOnMount: is not true or false" hub}}{{hub- end hub}}
+  {{hub- end hub}}
+  {{hub- if hasKey $cd "fsGroupPolicy" hub}}
+  {{hub- $fsGroupPolicy = index $cd "fsGroupPolicy" hub}}
+  {{hub- if not (and (kindIs "string" $fsGroupPolicy) (has $fsGroupPolicy (list "None" "File" "ReadWriteOnceWithFSType"))) hub}}{{hub- $e = append $e "csiDriver.fsGroupPolicy: is not None, File or ReadWriteOnceWithFSType" hub}}{{hub- end hub}}
+  {{hub- end hub}}
+  {{hub- end hub}}
+  {{hub- end hub}}
+  {{hub- $replicas := "1" hub}}
+  {{hub- $ctlSelector := dict hub}}
+  {{hub- $ctlTolerations := list hub}}
+  {{hub- if hasKey $i "controller" hub}}
+  {{hub- $ctl := index $i "controller" hub}}
+  {{hub- if not (kindIs "map" $ctl) hub}}
+  {{hub- $e = append $e "controller: is not a map" hub}}
+  {{hub- else hub}}
+  {{hub- range $k, $_ := $ctl hub}}{{hub- if not (has $k (list "replicas" "nodeSelector" "tolerations")) hub}}{{hub- $e = append $e (printf "controller: key %s is not replicas, nodeSelector or tolerations" ($k | toJson)) hub}}{{hub- end hub}}{{hub- end hub}}
+  {{hub- if hasKey $ctl "replicas" hub}}
+  {{hub- $r := index $ctl "replicas" hub}}
+  {{hub- if or (kindIs "string" $r) (kindIs "bool" $r) (not (regexMatch "^[1-9]$" (printf "%v" $r))) hub}}{{hub- $e = append $e "controller.replicas: is not a whole number from 1 to 9" hub}}{{hub- else hub}}{{hub- $replicas = printf "%v" $r hub}}{{hub- end hub}}
+  {{hub- end hub}}
+  {{hub- if hasKey $ctl "nodeSelector" hub}}
+  {{hub- if kindIs "map" (index $ctl "nodeSelector") hub}}{{hub- $ctlSelector = index $ctl "nodeSelector" hub}}{{hub- else hub}}{{hub- $e = append $e "controller.nodeSelector: is not a map" hub}}{{hub- end hub}}
+  {{hub- end hub}}
+  {{hub- if hasKey $ctl "tolerations" hub}}
+  {{hub- if kindIs "slice" (index $ctl "tolerations") hub}}{{hub- $ctlTolerations = index $ctl "tolerations" hub}}{{hub- else hub}}{{hub- $e = append $e "controller.tolerations: is not a list" hub}}{{hub- end hub}}
+  {{hub- end hub}}
+  {{hub- end hub}}
+  {{hub- end hub}}
+  {{hub- $hostPID := false hub}}
+  {{hub- $localtime := true hub}}
+  {{hub- $nodeSelector := dict hub}}
+  {{hub- $nodeTolerations := list hub}}
+  {{hub- $extraEnv := list hub}}
+  {{hub- if hasKey $i "node" hub}}
+  {{hub- $nd := index $i "node" hub}}
+  {{hub- if not (kindIs "map" $nd) hub}}
+  {{hub- $e = append $e "node: is not a map" hub}}
+  {{hub- else hub}}
+  {{hub- range $k, $_ := $nd hub}}{{hub- if not (has $k (list "hostPID" "mountLocaltime" "nodeSelector" "tolerations" "extraEnv")) hub}}{{hub- $e = append $e (printf "node: key %s is not hostPID, mountLocaltime, nodeSelector, tolerations or extraEnv" ($k | toJson)) hub}}{{hub- end hub}}{{hub- end hub}}
+  {{hub- if hasKey $nd "hostPID" hub}}
+  {{hub- if kindIs "bool" (index $nd "hostPID") hub}}{{hub- $hostPID = index $nd "hostPID" hub}}{{hub- else hub}}{{hub- $e = append $e "node.hostPID: is not true or false" hub}}{{hub- end hub}}
+  {{hub- end hub}}
+  {{hub- if hasKey $nd "mountLocaltime" hub}}
+  {{hub- if kindIs "bool" (index $nd "mountLocaltime") hub}}{{hub- $localtime = index $nd "mountLocaltime" hub}}{{hub- else hub}}{{hub- $e = append $e "node.mountLocaltime: is not true or false" hub}}{{hub- end hub}}
+  {{hub- end hub}}
+  {{hub- if hasKey $nd "nodeSelector" hub}}
+  {{hub- if kindIs "map" (index $nd "nodeSelector") hub}}{{hub- $nodeSelector = index $nd "nodeSelector" hub}}{{hub- else hub}}{{hub- $e = append $e "node.nodeSelector: is not a map" hub}}{{hub- end hub}}
+  {{hub- end hub}}
+  {{hub- if hasKey $nd "tolerations" hub}}
+  {{hub- if kindIs "slice" (index $nd "tolerations") hub}}{{hub- $nodeTolerations = index $nd "tolerations" hub}}{{hub- else hub}}{{hub- $e = append $e "node.tolerations: is not a list" hub}}{{hub- end hub}}
+  {{hub- end hub}}
+  {{hub- if hasKey $nd "extraEnv" hub}}
+  {{hub- $envRaw := index $nd "extraEnv" hub}}
+  {{hub- if not (kindIs "slice" $envRaw) hub}}
+  {{hub- $e = append $e "node.extraEnv: is not a list of name and value pairs" hub}}
+  {{hub- else hub}}
+  {{hub- range $ev := $envRaw hub}}
+  {{hub- if not (and (kindIs "map" $ev) (kindIs "string" (index $ev "name")) (regexMatch $envName (index $ev "name" | default "")) (kindIs "string" (index $ev "value")) (eq (len $ev) 2)) hub}}
+  {{hub- $e = append $e "node.extraEnv: every entry must be a map with exactly a name and a string value" hub}}
+  {{hub- else hub}}
+  {{hub- $extraEnv = append $extraEnv (dict "name" (index $ev "name") "value" (index $ev "value")) hub}}
+  {{hub- end hub}}
+  {{hub- end hub}}
+  {{hub- end hub}}
+  {{hub- end hub}}
+  {{hub- end hub}}
+  {{hub- end hub}}
+  {{hub- $classes := dict hub}}
+  {{hub- if hasKey $i "storageClasses" hub}}
+  {{hub- $scRaw := index $i "storageClasses" hub}}
+  {{hub- if kindIs "invalid" $scRaw hub}}{{hub- $scRaw = dict hub}}{{hub- end hub}}
+  {{hub- if not (kindIs "map" $scRaw) hub}}
+  {{hub- $e = append $e "storageClasses: is not a map keyed by StorageClass name" hub}}
+  {{hub- else hub}}
+  {{hub- range $scName, $sc := $scRaw hub}}
+  {{hub- if not (and (le (len $scName) 253) (regexMatch $subdomain $scName)) hub}}
+  {{hub- $e = append $e (printf "storageClasses: %s is not a StorageClass name" ($scName | toJson)) hub}}
+  {{hub- else if and (kindIs "bool" $sc) (not $sc) hub}}
+  {{hub- else if not (kindIs "map" $sc) hub}}
+  {{hub- $e = append $e (printf "storageClasses.%s: is not a map of class settings, or false" $scName) hub}}
+  {{hub- else if hasKey $scNames $scName hub}}
+  {{hub- $e = append $e (printf "storageClasses.%s: is also a StorageClass of instance %s" $scName (index $scNames $scName)) hub}}
+  {{hub- else hub}}
+  {{hub- $_ := set $scNames $scName $name hub}}
+  {{hub- range $k, $_ := $sc hub}}{{hub- if not (has $k (list "default" "reclaimPolicy" "allowVolumeExpansion" "volumeBindingMode" "fsType" "mountOptions" "parameters")) hub}}{{hub- $e = append $e (printf "storageClasses.%s: key %s is not one of default, reclaimPolicy, allowVolumeExpansion, volumeBindingMode, fsType, mountOptions, parameters" $scName ($k | toJson)) hub}}{{hub- end hub}}{{hub- end hub}}
+  {{hub- $isDefault := false hub}}
+  {{hub- if hasKey $sc "default" hub}}
+  {{hub- if kindIs "bool" (index $sc "default") hub}}{{hub- $isDefault = index $sc "default" hub}}{{hub- else hub}}{{hub- $e = append $e (printf "storageClasses.%s.default: is not true or false" $scName) hub}}{{hub- end hub}}
+  {{hub- end hub}}
+  {{hub- $reclaim := index $sc "reclaimPolicy" | default "Delete" hub}}
+  {{hub- if not (has $reclaim (list "Delete" "Retain")) hub}}{{hub- $e = append $e (printf "storageClasses.%s.reclaimPolicy: is not Delete or Retain" $scName) hub}}{{hub- end hub}}
+  {{hub- $expand := true hub}}
+  {{hub- if hasKey $sc "allowVolumeExpansion" hub}}
+  {{hub- if kindIs "bool" (index $sc "allowVolumeExpansion") hub}}{{hub- $expand = index $sc "allowVolumeExpansion" hub}}{{hub- else hub}}{{hub- $e = append $e (printf "storageClasses.%s.allowVolumeExpansion: is not true or false" $scName) hub}}{{hub- end hub}}
+  {{hub- end hub}}
+  {{hub- $binding := index $sc "volumeBindingMode" | default "Immediate" hub}}
+  {{hub- if not (has $binding (list "Immediate" "WaitForFirstConsumer")) hub}}{{hub- $e = append $e (printf "storageClasses.%s.volumeBindingMode: is not Immediate or WaitForFirstConsumer" $scName) hub}}{{hub- end hub}}
+  {{hub- $params := dict hub}}
+  {{hub- if hasKey $sc "parameters" hub}}
+  {{hub- $pRaw := index $sc "parameters" hub}}
+  {{hub- if kindIs "invalid" $pRaw hub}}{{hub- $pRaw = dict hub}}{{hub- end hub}}
+  {{hub- if not (kindIs "map" $pRaw) hub}}
+  {{hub- $e = append $e (printf "storageClasses.%s.parameters: is not a map" $scName) hub}}
+  {{hub- else hub}}
+  {{hub- range $pk, $pv := $pRaw hub}}
+  {{hub- if or (kindIs "map" $pv) (kindIs "slice" $pv) (kindIs "invalid" $pv) hub}}
+  {{hub- $e = append $e (printf "storageClasses.%s.parameters.%s: is not a string, number or boolean" $scName $pk) hub}}
+  {{hub- else hub}}
+  {{hub- $_ := set $params $pk (printf "%v" $pv) hub}}
+  {{hub- end hub}}
+  {{hub- end hub}}
+  {{hub- end hub}}
+  {{hub- end hub}}
+  {{hub- if hasKey $sc "fsType" hub}}
+  {{hub- $fs := index $sc "fsType" hub}}
+  {{hub- if not (and (kindIs "string" $fs) (regexMatch "^[a-z0-9]+$" $fs)) hub}}
+  {{hub- $e = append $e (printf "storageClasses.%s.fsType: is not a file system type such as nfs, ext4 or xfs" $scName) hub}}
+  {{hub- else if hasKey $params "fsType" hub}}
+  {{hub- $e = append $e (printf "storageClasses.%s: set fsType or parameters.fsType, not both" $scName) hub}}
+  {{hub- else hub}}
+  {{hub- $_ := set $params "fsType" $fs hub}}
+  {{hub- end hub}}
+  {{hub- end hub}}
+  {{hub- $mountOptions := list hub}}
+  {{hub- if hasKey $sc "mountOptions" hub}}
+  {{hub- $moRaw := index $sc "mountOptions" | default list hub}}
+  {{hub- if not (kindIs "slice" $moRaw) hub}}
+  {{hub- $e = append $e (printf "storageClasses.%s.mountOptions: is not a list of strings" $scName) hub}}
+  {{hub- else hub}}
+  {{hub- range $mo := $moRaw hub}}
+  {{hub- if and (kindIs "string" $mo) $mo hub}}{{hub- $mountOptions = append $mountOptions $mo hub}}{{hub- else hub}}{{hub- $e = append $e (printf "storageClasses.%s.mountOptions: %s is not a non-empty string" $scName ($mo | toJson)) hub}}{{hub- end hub}}
+  {{hub- end hub}}
+  {{hub- end hub}}
+  {{hub- end hub}}
+  {{hub- $_ := set $classes $scName (dict "default" $isDefault "reclaimPolicy" $reclaim "allowVolumeExpansion" $expand "volumeBindingMode" $binding "parameters" $params "mountOptions" $mountOptions) hub}}
+  {{hub- end hub}}
+  {{hub- end hub}}
+  {{hub- end hub}}
+  {{hub- end hub}}
+  {{hub- $snapClasses := dict hub}}
+  {{hub- if hasKey $i "volumeSnapshotClasses" hub}}
+  {{hub- $vRaw := index $i "volumeSnapshotClasses" hub}}
+  {{hub- if kindIs "invalid" $vRaw hub}}{{hub- $vRaw = dict hub}}{{hub- end hub}}
+  {{hub- if not (kindIs "map" $vRaw) hub}}
+  {{hub- $e = append $e "volumeSnapshotClasses: is not a map keyed by VolumeSnapshotClass name" hub}}
+  {{hub- else hub}}
+  {{hub- range $vName, $v := $vRaw hub}}
+  {{hub- if not (and (le (len $vName) 253) (regexMatch $subdomain $vName)) hub}}
+  {{hub- $e = append $e (printf "volumeSnapshotClasses: %s is not a VolumeSnapshotClass name" ($vName | toJson)) hub}}
+  {{hub- else if and (kindIs "bool" $v) (not $v) hub}}
+  {{hub- else if not (kindIs "map" $v) hub}}
+  {{hub- $e = append $e (printf "volumeSnapshotClasses.%s: is not a map of class settings, or false" $vName) hub}}
+  {{hub- else if hasKey $vscNames $vName hub}}
+  {{hub- $e = append $e (printf "volumeSnapshotClasses.%s: is also a VolumeSnapshotClass of instance %s" $vName (index $vscNames $vName)) hub}}
+  {{hub- else hub}}
+  {{hub- $_ := set $vscNames $vName $name hub}}
+  {{hub- range $k, $_ := $v hub}}{{hub- if not (has $k (list "default" "deletionPolicy" "parameters")) hub}}{{hub- $e = append $e (printf "volumeSnapshotClasses.%s: key %s is not default, deletionPolicy or parameters" $vName ($k | toJson)) hub}}{{hub- end hub}}{{hub- end hub}}
+  {{hub- $vDefault := false hub}}
+  {{hub- if hasKey $v "default" hub}}
+  {{hub- if kindIs "bool" (index $v "default") hub}}{{hub- $vDefault = index $v "default" hub}}{{hub- else hub}}{{hub- $e = append $e (printf "volumeSnapshotClasses.%s.default: is not true or false" $vName) hub}}{{hub- end hub}}
+  {{hub- end hub}}
+  {{hub- $deletion := index $v "deletionPolicy" | default "Delete" hub}}
+  {{hub- if not (has $deletion (list "Delete" "Retain")) hub}}{{hub- $e = append $e (printf "volumeSnapshotClasses.%s.deletionPolicy: is not Delete or Retain" $vName) hub}}{{hub- end hub}}
+  {{hub- $vParams := dict hub}}
+  {{hub- $vpRaw := index $v "parameters" | default dict hub}}
+  {{hub- if not (kindIs "map" $vpRaw) hub}}
+  {{hub- $e = append $e (printf "volumeSnapshotClasses.%s.parameters: is not a map" $vName) hub}}
+  {{hub- else hub}}
+  {{hub- range $pk, $pv := $vpRaw hub}}
+  {{hub- if or (kindIs "map" $pv) (kindIs "slice" $pv) (kindIs "invalid" $pv) hub}}
+  {{hub- $e = append $e (printf "volumeSnapshotClasses.%s.parameters.%s: is not a string, number or boolean" $vName $pk) hub}}
+  {{hub- else hub}}
+  {{hub- $_ := set $vParams $pk (printf "%v" $pv) hub}}
+  {{hub- end hub}}
+  {{hub- end hub}}
+  {{hub- end hub}}
+  {{hub- $_ := set $snapClasses $vName (dict "default" $vDefault "deletionPolicy" $deletion "parameters" $vParams) hub}}
+  {{hub- end hub}}
+  {{hub- end hub}}
+  {{hub- end hub}}
+  {{hub- end hub}}
+  {{hub- range $msg := $e hub}}{{hub- $errs = append $errs (printf "instances.%s.%s" $name $msg) hub}}{{hub- end hub}}
+  {{hub- if not $e hub}}
+  {{hub- $_ := set $instances $name (dict "csiDriverName" $csiName "secret" $secret "managedBy" (ternary "Helm" "autoshift" $adopt) "logLevel" $logLevel "caCerts" $caCerts "iscsi" (contains "iscsi" $driver) "nvme" (contains "nvmeof" $driver) "attachRequired" $attachRequired "podInfoOnMount" $podInfoOnMount "fsGroupPolicy" $fsGroupPolicy "replicas" $replicas "ctlNodeSelector" $ctlSelector "ctlTolerations" $ctlTolerations "hostPID" $hostPID "localtime" $localtime "nodeSelector" $nodeSelector "nodeTolerations" $nodeTolerations "extraEnv" $extraEnv "storageClasses" $classes "snapshotClasses" $snapClasses) hub}}
+  {{hub- end hub}}
+  {{hub- end hub}}
+  {{hub- end hub}}
+  {{hub- end hub}}
+  {{hub- if $errs hub}}{{hub- fail (printf "democratic-csi: config.democratic-csi.%s" (join "; config.democratic-csi." $errs)) hub}}{{hub- end hub}}
+  {{- $hub := {{hub dict "namespace" $ns "images" $images "instances" $instances | toJson | quote hub}} | fromJson }}
+  {{- $ns := $hub.namespace }}
+  {{- $img := $hub.images }}
+  - complianceType: musthave
+    objectDefinition:
+      apiVersion: v1
+      kind: Namespace
+      metadata:
+        name: {{ $ns | toJson }}
+        labels:
+          pod-security.kubernetes.io/enforce: privileged
+          pod-security.kubernetes.io/audit: privileged
+          pod-security.kubernetes.io/warn: privileged
+  {{- if $hub.instances }}
+  - complianceType: musthave
+    objectDefinition:
+      apiVersion: rbac.authorization.k8s.io/v1
+      kind: RoleBinding
+      metadata:
+        name: system:openshift:scc:privileged
+        namespace: {{ $ns | toJson }}
+      roleRef:
+        apiGroup: rbac.authorization.k8s.io
+        kind: ClusterRole
+        name: system:openshift:scc:privileged
+      subjects:
+        {{- range $name, $_ := $hub.instances }}
+        - kind: ServiceAccount
+          name: {{ printf "%s-controller-sa" $name | toJson }}
+          namespace: {{ $ns | toJson }}
+        - kind: ServiceAccount
+          name: {{ printf "%s-node-sa" $name | toJson }}
+          namespace: {{ $ns | toJson }}
+        {{- end }}
+  {{- end }}
+  {{- range $name, $i := $hub.instances }}
+  {{- $labels := dict "app.kubernetes.io/name" "democratic-csi" "app.kubernetes.io/instance" $name "app.kubernetes.io/managed-by" $i.managedBy }}
+  {{- $owned := merge (dict "autoshift.io/managed-by" "democratic-csi") $labels }}
+  {{- $ctlLabels := merge (dict "app.kubernetes.io/csi-role" "controller" "app.kubernetes.io/component" "controller-linux") $labels }}
+  {{- $nodeLabels := merge (dict "app.kubernetes.io/csi-role" "node" "app.kubernetes.io/component" "node-linux") $labels }}
+  {{- $sock := printf "/var/lib/kubelet/plugins/%s/csi.sock" $i.csiDriverName }}
+  - complianceType: musthave
+    objectDefinition:
+      apiVersion: v1
+      kind: ServiceAccount
+      metadata:
+        name: {{ printf "%s-controller-sa" $name | toJson }}
+        namespace: {{ $ns | toJson }}
+        labels: {{ $owned | toJson }}
+  - complianceType: musthave
+    objectDefinition:
+      apiVersion: v1
+      kind: ServiceAccount
+      metadata:
+        name: {{ printf "%s-node-sa" $name | toJson }}
+        namespace: {{ $ns | toJson }}
+        labels: {{ $owned | toJson }}
+  - complianceType: mustonlyhave
+    metadataComplianceType: musthave
+    objectDefinition:
+      apiVersion: rbac.authorization.k8s.io/v1
+      kind: ClusterRole
+      metadata:
+        name: {{ printf "%s-controller-cr" $name | toJson }}
+        labels: {{ $owned | toJson }}
+      rules:
+        - apiGroups: [apiextensions.k8s.io]
+          resources: [customresourcedefinitions]
+          verbs: [list, create]
+        - apiGroups: [""]
+          resources: [persistentvolumes]
+          verbs: [create, delete, get, list, watch, update, patch]
+        - apiGroups: [""]
+          resources: [secrets]
+          verbs: [get, list]
+        - apiGroups: [""]
+          resources: [pods]
+          verbs: [get, list, watch]
+        - apiGroups: [""]
+          resources: [persistentvolumeclaims]
+          verbs: [get, list, watch, update, patch]
+        - apiGroups: [""]
+          resources: [persistentvolumeclaims/status]
+          verbs: [get, list, watch, update, patch]
+        - apiGroups: [""]
+          resources: [nodes]
+          verbs: [get, list, watch]
+        - apiGroups: [storage.k8s.io]
+          resources: [volumeattachments]
+          verbs: [get, list, watch, update, patch]
+        - apiGroups: [storage.k8s.io]
+          resources: [volumeattachments/status]
+          verbs: [patch]
+        - apiGroups: [storage.k8s.io]
+          resources: [storageclasses]
+          verbs: [get, list, watch]
+        - apiGroups: [csi.storage.k8s.io]
+          resources: [csidrivers]
+          verbs: [get, list, watch, update, create]
+        - apiGroups: [""]
+          resources: [events]
+          verbs: [list, watch, create, update, patch]
+        - apiGroups: [snapshot.storage.k8s.io]
+          resources: [volumesnapshotclasses]
+          verbs: [get, list, watch]
+        - apiGroups: [snapshot.storage.k8s.io]
+          resources: [volumesnapshots/status]
+          verbs: [create, get, list, watch, update, patch, delete]
+        - apiGroups: [snapshot.storage.k8s.io]
+          resources: [volumesnapshotcontents]
+          verbs: [create, get, list, watch, update, patch, delete]
+        - apiGroups: [snapshot.storage.k8s.io]
+          resources: [volumesnapshotcontents/status]
+          verbs: [create, get, list, watch, update, patch, delete]
+        - apiGroups: [snapshot.storage.k8s.io]
+          resources: [volumesnapshots]
+          verbs: [create, get, list, watch, update, patch, delete]
+        - apiGroups: [storage.k8s.io]
+          resources: [csinodes]
+          verbs: [get, list, watch]
+        - apiGroups: [csi.storage.k8s.io]
+          resources: [csinodeinfos]
+          verbs: [get, list, watch]
+        - apiGroups: [coordination.k8s.io]
+          resources: [leases]
+          verbs: [get, watch, list, delete, update, create]
+        - apiGroups: [storage.k8s.io]
+          resources: [csistoragecapacities]
+          verbs: [get, list, watch, create, update, patch, delete]
+        - apiGroups: [""]
+          resources: [pods]
+          verbs: [get]
+        - apiGroups: [apps]
+          resources: [daemonsets, deployments, replicasets, statefulsets]
+          verbs: [get]
+  - complianceType: musthave
+    objectDefinition:
+      apiVersion: rbac.authorization.k8s.io/v1
+      kind: ClusterRoleBinding
+      metadata:
+        name: {{ printf "%s-controller-rb" $name | toJson }}
+        labels: {{ $owned | toJson }}
+      roleRef:
+        apiGroup: rbac.authorization.k8s.io
+        kind: ClusterRole
+        name: {{ printf "%s-controller-cr" $name | toJson }}
+      subjects:
+        - kind: ServiceAccount
+          name: {{ printf "%s-controller-sa" $name | toJson }}
+          namespace: {{ $ns | toJson }}
+  - complianceType: mustonlyhave
+    metadataComplianceType: musthave
+    objectDefinition:
+      apiVersion: rbac.authorization.k8s.io/v1
+      kind: ClusterRole
+      metadata:
+        name: {{ printf "%s-node-cr" $name | toJson }}
+        labels: {{ $owned | toJson }}
+      rules:
+        - apiGroups: [apiextensions.k8s.io]
+          resources: [customresourcedefinitions]
+          verbs: [list, create]
+        - apiGroups: [""]
+          resources: [nodes]
+          verbs: [get, list, watch, update]
+        - apiGroups: [""]
+          resources: [persistentvolumes]
+          verbs: [get, list, watch, update]
+        - apiGroups: [storage.k8s.io]
+          resources: [volumeattachments]
+          verbs: [get, list, watch, update]
+  - complianceType: musthave
+    objectDefinition:
+      apiVersion: rbac.authorization.k8s.io/v1
+      kind: ClusterRoleBinding
+      metadata:
+        name: {{ printf "%s-node-rb" $name | toJson }}
+        labels: {{ $owned | toJson }}
+      roleRef:
+        apiGroup: rbac.authorization.k8s.io
+        kind: ClusterRole
+        name: {{ printf "%s-node-cr" $name | toJson }}
+      subjects:
+        - kind: ServiceAccount
+          name: {{ printf "%s-node-sa" $name | toJson }}
+          namespace: {{ $ns | toJson }}
+  - complianceType: mustonlyhave
+    metadataComplianceType: musthave
+    objectDefinition:
+      apiVersion: v1
+      kind: ConfigMap
+      metadata:
+        name: {{ $name | toJson }}
+        namespace: {{ $ns | toJson }}
+        labels: {{ $owned | toJson }}
+      data:
+        extra-ca-certs: {{ $i.caCerts | toJson }}
+  - complianceType: musthave
+    objectDefinition:
+      apiVersion: storage.k8s.io/v1
+      kind: CSIDriver
+      metadata:
+        name: {{ $i.csiDriverName | toJson }}
+        labels: {{ $owned | toJson }}
+      spec:
+        attachRequired: {{ $i.attachRequired }}
+        podInfoOnMount: {{ $i.podInfoOnMount }}
+        fsGroupPolicy: {{ $i.fsGroupPolicy }}
+        volumeLifecycleModes:
+          - Persistent
+  {{- range $scName, $sc := $i.storageClasses }}
+  - complianceType: musthave
+    objectDefinition:
+      apiVersion: storage.k8s.io/v1
+      kind: StorageClass
+      metadata:
+        name: {{ $scName | toJson }}
+        labels: {{ $owned | toJson }}
+        annotations:
+          storageclass.kubernetes.io/is-default-class: {{ ternary "true" "false" $sc.default | quote }}
+      provisioner: {{ $i.csiDriverName | toJson }}
+      reclaimPolicy: {{ $sc.reclaimPolicy }}
+      allowVolumeExpansion: {{ $sc.allowVolumeExpansion }}
+      volumeBindingMode: {{ $sc.volumeBindingMode }}
+      parameters: {{ $sc.parameters | toJson }}
+      {{- if $sc.mountOptions }}
+      mountOptions: {{ $sc.mountOptions | toJson }}
+      {{- end }}
+  {{- end }}
+  {{- range $vName, $v := $i.snapshotClasses }}
+  - complianceType: musthave
+    objectDefinition:
+      apiVersion: snapshot.storage.k8s.io/v1
+      kind: VolumeSnapshotClass
+      metadata:
+        name: {{ $vName | toJson }}
+        labels: {{ $owned | toJson }}
+        annotations:
+          snapshot.storage.kubernetes.io/is-default-class: {{ ternary "true" "false" $v.default | quote }}
+      driver: {{ $i.csiDriverName | toJson }}
+      deletionPolicy: {{ $v.deletionPolicy }}
+      parameters: {{ $v.parameters | toJson }}
+  {{- end }}
+  - complianceType: mustonlyhave
+    metadataComplianceType: musthave
+    objectDefinition:
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata:
+        name: {{ printf "%s-controller" $name | toJson }}
+        namespace: {{ $ns | toJson }}
+        labels: {{ merge (dict "autoshift.io/managed-by" "democratic-csi") $ctlLabels | toJson }}
+      spec:
+        replicas: {{ $i.replicas }}
+        selector:
+          matchLabels: {{ $ctlLabels | toJson }}
+        template:
+          metadata:
+            labels: {{ $ctlLabels | toJson }}
+          spec:
+            serviceAccountName: {{ printf "%s-controller-sa" $name | toJson }}
+            priorityClassName: system-cluster-critical
+            dnsPolicy: ClusterFirst
+            nodeSelector: {{ merge (dict "kubernetes.io/os" "linux") $i.ctlNodeSelector | toJson }}
+            {{- if $i.ctlTolerations }}
+            tolerations: {{ $i.ctlTolerations | toJson }}
+            {{- end }}
+            containers:
+              - name: external-attacher
+                image: {{ $img.attacher | toJson }}
+                imagePullPolicy: IfNotPresent
+                args:
+                  - --v=5
+                  - --leader-election
+                  - {{ printf "--leader-election-namespace=%s" $ns | toJson }}
+                  - --timeout=90s
+                  - --worker-threads=10
+                  - --csi-address=/csi-data/csi.sock
+                volumeMounts:
+                  - name: socket-dir
+                    mountPath: /csi-data
+              {{- range $c := list (list "external-provisioner" $img.provisioner "--worker-threads=10") (list "external-resizer" $img.resizer "--workers=10") (list "external-snapshotter" $img.snapshotter "--worker-threads=10") }}
+              - name: {{ index $c 0 }}
+                image: {{ index $c 1 | toJson }}
+                imagePullPolicy: IfNotPresent
+                args:
+                  - --v=5
+                  - --leader-election
+                  - {{ printf "--leader-election-namespace=%s" $ns | toJson }}
+                  - --timeout=90s
+                  - {{ index $c 2 }}
+                  {{- if eq (index $c 0) "external-provisioner" }}
+                  - --extra-create-metadata
+                  {{- end }}
+                  - --csi-address=/csi-data/csi.sock
+                env:
+                  - name: NODE_NAME
+                    valueFrom:
+                      fieldRef:
+                        apiVersion: v1
+                        fieldPath: spec.nodeName
+                  - name: NAMESPACE
+                    valueFrom:
+                      fieldRef:
+                        apiVersion: v1
+                        fieldPath: metadata.namespace
+                  - name: POD_NAME
+                    valueFrom:
+                      fieldRef:
+                        apiVersion: v1
+                        fieldPath: metadata.name
+                volumeMounts:
+                  - name: socket-dir
+                    mountPath: /csi-data
+              {{- end }}
+              - name: csi-driver
+                image: {{ $img.driver | toJson }}
+                imagePullPolicy: IfNotPresent
+                args:
+                  - --csi-version=1.5.0
+                  - {{ printf "--csi-name=%s" $i.csiDriverName | toJson }}
+                  - --driver-config-file=/config/driver-config-file.yaml
+                  - {{ printf "--log-level=%s" $i.logLevel | toJson }}
+                  - --csi-mode=controller
+                  - --server-socket=/csi-data/csi.sock.internal
+                env:
+                  - name: NODE_EXTRA_CA_CERTS
+                    value: /tmp/certs/extra-ca-certs.crt
+                livenessProbe:
+                  failureThreshold: 3
+                  exec:
+                    command:
+                      - bin/liveness-probe
+                      - --csi-version=1.5.0
+                      - --csi-address=/csi-data/csi.sock.internal
+                  initialDelaySeconds: 10
+                  timeoutSeconds: 15
+                  periodSeconds: 60
+                volumeMounts:
+                  - name: socket-dir
+                    mountPath: /csi-data
+                  - name: config
+                    mountPath: /config
+                  - name: extra-ca-certs
+                    mountPath: /tmp/certs
+              - name: csi-proxy
+                image: {{ $img.csiProxy | toJson }}
+                imagePullPolicy: IfNotPresent
+                env:
+                  - name: BIND_TO
+                    value: unix:///csi-data/csi.sock
+                  - name: PROXY_TO
+                    value: unix:///csi-data/csi.sock.internal
+                volumeMounts:
+                  - name: socket-dir
+                    mountPath: /csi-data
+            volumes:
+              - name: socket-dir
+                emptyDir: {}
+              - name: config
+                secret:
+                  secretName: {{ $i.secret | toJson }}
+              - name: extra-ca-certs
+                configMap:
+                  name: {{ $name | toJson }}
+                  items:
+                    - key: extra-ca-certs
+                      path: extra-ca-certs.crt
+  - complianceType: mustonlyhave
+    metadataComplianceType: musthave
+    objectDefinition:
+      apiVersion: apps/v1
+      kind: DaemonSet
+      metadata:
+        name: {{ printf "%s-node" $name | toJson }}
+        namespace: {{ $ns | toJson }}
+        labels: {{ merge (dict "autoshift.io/managed-by" "democratic-csi") $nodeLabels | toJson }}
+      spec:
+        selector:
+          matchLabels: {{ $nodeLabels | toJson }}
+        template:
+          metadata:
+            labels: {{ $nodeLabels | toJson }}
+          spec:
+            serviceAccountName: {{ printf "%s-node-sa" $name | toJson }}
+            priorityClassName: system-node-critical
+            hostNetwork: true
+            dnsPolicy: ClusterFirstWithHostNet
+            hostIPC: true
+            {{- if $i.hostPID }}
+            hostPID: true
+            {{- end }}
+            nodeSelector: {{ merge (dict "kubernetes.io/os" "linux") $i.nodeSelector | toJson }}
+            {{- if $i.nodeTolerations }}
+            tolerations: {{ $i.nodeTolerations | toJson }}
+            {{- end }}
+            containers:
+              - name: csi-driver
+                image: {{ $img.driver | toJson }}
+                imagePullPolicy: IfNotPresent
+                args:
+                  - --csi-version=1.5.0
+                  - {{ printf "--csi-name=%s" $i.csiDriverName | toJson }}
+                  - --driver-config-file=/config/driver-config-file.yaml
+                  - {{ printf "--log-level=%s" $i.logLevel | toJson }}
+                  - --csi-mode=node
+                  - --server-socket=/csi-data/csi.sock.internal
+                securityContext:
+                  allowPrivilegeEscalation: true
+                  capabilities:
+                    add:
+                      - SYS_ADMIN
+                  privileged: true
+                env:
+                  - name: CSI_NODE_ID
+                    valueFrom:
+                      fieldRef:
+                        apiVersion: v1
+                        fieldPath: spec.nodeName
+                  - name: NODE_EXTRA_CA_CERTS
+                    value: /tmp/certs/extra-ca-certs.crt
+                  {{- range $ev := $i.extraEnv }}
+                  - name: {{ $ev.name | toJson }}
+                    value: {{ $ev.value | toJson }}
+                  {{- end }}
+                terminationMessagePath: /tmp/termination-log
+                terminationMessagePolicy: File
+                livenessProbe:
+                  failureThreshold: 3
+                  exec:
+                    command:
+                      - bin/liveness-probe
+                      - --csi-version=1.5.0
+                      - --csi-address=/csi-data/csi.sock.internal
+                  initialDelaySeconds: 10
+                  timeoutSeconds: 15
+                  periodSeconds: 60
+                volumeMounts:
+                  - name: socket-dir
+                    mountPath: /csi-data
+                  - name: kubelet-dir
+                    mountPath: /var/lib/kubelet
+                    mountPropagation: Bidirectional
+                  {{- if $i.iscsi }}
+                  - name: iscsi-dir
+                    mountPath: /etc/iscsi
+                    mountPropagation: Bidirectional
+                  - name: iscsi-info
+                    mountPath: /var/lib/iscsi
+                    mountPropagation: Bidirectional
+                  {{- end }}
+                  {{- if $i.nvme }}
+                  - name: nvme-dir
+                    mountPath: /etc/nvme
+                    mountPropagation: Bidirectional
+                  {{- end }}
+                  - name: modules-dir
+                    mountPath: /lib/modules
+                    readOnly: true
+                  {{- if $i.localtime }}
+                  - name: localtime
+                    mountPath: /etc/localtime
+                    readOnly: true
+                  {{- end }}
+                  - name: udev-data
+                    mountPath: /run/udev
+                  - name: host-dir
+                    mountPath: /host
+                    mountPropagation: Bidirectional
+                  - name: sys-dir
+                    mountPath: /sys
+                  - name: dev-dir
+                    mountPath: /dev
+                  - name: config
+                    mountPath: /config
+                  - name: extra-ca-certs
+                    mountPath: /tmp/certs
+              - name: csi-proxy
+                image: {{ $img.csiProxy | toJson }}
+                imagePullPolicy: IfNotPresent
+                env:
+                  - name: BIND_TO
+                    value: unix:///csi-data/csi.sock
+                  - name: PROXY_TO
+                    value: unix:///csi-data/csi.sock.internal
+                volumeMounts:
+                  - name: socket-dir
+                    mountPath: /csi-data
+              - name: driver-registrar
+                image: {{ $img.nodeDriverRegistrar | toJson }}
+                imagePullPolicy: IfNotPresent
+                args:
+                  - --v=5
+                  - --csi-address=/csi-data/csi.sock
+                  - {{ printf "--kubelet-registration-path=%s" $sock | toJson }}
+                env:
+                  - name: KUBE_NODE_NAME
+                    valueFrom:
+                      fieldRef:
+                        apiVersion: v1
+                        fieldPath: spec.nodeName
+                livenessProbe:
+                  exec:
+                    command:
+                      - /csi-node-driver-registrar
+                      - {{ printf "--kubelet-registration-path=%s" $sock | toJson }}
+                      - --mode=kubelet-registration-probe
+                volumeMounts:
+                  - name: socket-dir
+                    mountPath: /csi-data
+                  - name: registration-dir
+                    mountPath: /registration
+                  - name: kubelet-dir
+                    mountPath: /var/lib/kubelet
+              - name: cleanup
+                image: {{ $img.cleanup | toJson }}
+                imagePullPolicy: IfNotPresent
+                command:
+                  - /bin/sh
+                  - -c
+                  - --
+                args:
+                  - while true; do sleep 2; done;
+                lifecycle:
+                  preStop:
+                    exec:
+                      command:
+                        - /bin/sh
+                        - -c
+                        - {{ printf "rm -rf /plugins/%s /registration/%s-reg.sock" $i.csiDriverName $i.csiDriverName | toJson }}
+                volumeMounts:
+                  - name: plugins-dir
+                    mountPath: /plugins
+                  - name: registration-dir
+                    mountPath: /registration
+            volumes:
+              - name: socket-dir
+                hostPath:
+                  path: {{ printf "/var/lib/kubelet/plugins/%s" $i.csiDriverName | toJson }}
+                  type: DirectoryOrCreate
+              - name: plugins-dir
+                hostPath:
+                  path: /var/lib/kubelet/plugins
+                  type: Directory
+              - name: registration-dir
+                hostPath:
+                  path: /var/lib/kubelet/plugins_registry
+                  type: DirectoryOrCreate
+              - name: kubelet-dir
+                hostPath:
+                  path: /var/lib/kubelet
+                  type: Directory
+              {{- if $i.iscsi }}
+              - name: iscsi-dir
+                hostPath:
+                  path: /etc/iscsi
+                  type: Directory
+              - name: iscsi-info
+                hostPath:
+                  path: /var/lib/iscsi
+              {{- end }}
+              {{- if $i.nvme }}
+              - name: nvme-dir
+                hostPath:
+                  path: /etc/nvme
+                  type: Directory
+              {{- end }}
+              - name: dev-dir
+                hostPath:
+                  path: /dev
+                  type: Directory
+              - name: modules-dir
+                hostPath:
+                  path: /lib/modules
+              {{- if $i.localtime }}
+              - name: localtime
+                hostPath:
+                  path: /etc/localtime
+              {{- end }}
+              - name: udev-data
+                hostPath:
+                  path: /run/udev
+              - name: sys-dir
+                hostPath:
+                  path: /sys
+                  type: Directory
+              - name: host-dir
+                hostPath:
+                  path: /
+                  type: Directory
+              - name: config
+                secret:
+                  secretName: {{ $i.secret | toJson }}
+              - name: extra-ca-certs
+                configMap:
+                  name: {{ $name | toJson }}
+                  items:
+                    - key: extra-ca-certs
+                      path: extra-ca-certs.crt
+  {{- end }}

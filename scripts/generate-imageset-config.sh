@@ -1925,7 +1925,7 @@ EOF
     # above misses them. Mirror their known images when the component is enabled ('<component>: true' in a
     # clusterset values file). Keyed the same as operators in known-additional-images.json.
     if [[ -f "$KNOWN_IMAGES_FILE" ]]; then
-        local CHART_COMPONENTS=("vault")
+        local CHART_COMPONENTS=("vault" "democratic-csi")
         for comp in "${CHART_COMPONENTS[@]}"; do
             local comp_enabled="$ALL_OPERATORS"
             for values_file in "$PROJECT_ROOT"/autoshift/values/clustersets/*.yaml; do

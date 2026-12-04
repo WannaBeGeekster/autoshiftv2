@@ -1,0 +1,46 @@
+apiVersion: policy.open-cluster-management.io/v1
+kind: PolicyGenerator
+metadata:
+  name: democratic-csi
+# Per-deployment scalars (${...}) are substituted by the repo-server CMP (envsubst/sed) BEFORE
+# `kustomize build` runs. They live here and in placement.yaml — never in manifests/ or test/, whose
+# hub templates contain `$vars` that substitution would clobber.
+#
+# placementBindingDefaults.name: PolicyGenerator requires it once a second policies[] entry binds
+# to the same placement.yaml.
+placementBindingDefaults:
+  name: binding-policy-democratic-csi
+policyDefaults:
+  namespace: ${POLICY_NAMESPACE}
+  # ${REMEDIATION} = inform when autoshift.dryRun, else enforce.
+  remediationAction: ${REMEDIATION}
+  severity: medium
+  consolidateManifests: true
+  evaluationInterval:
+    compliant: ${EVAL_COMPLIANT}
+    noncompliant: ${EVAL_NONCOMPLIANT}
+  standards:
+    - NIST SP 800-53
+  categories:
+    - CM Configuration Management
+  controls:
+    - CM-2 Baseline Configuration
+  # Default Placement (placement.yaml at the dir root); policies with a different predicate set
+  # their own placement.placementPath. PG includes it and generates only the PlacementBinding.
+  placement:
+    placementPath: placement.yaml
+policies:
+  # The driver instances of config.democratic-csi: namespace, RBAC, CSIDriver, StorageClasses,
+  # VolumeSnapshotClasses, controller Deployment and node DaemonSet. The driver configuration
+  # Secret of each instance is created out of band; until it exists the pods do not start and the
+  # -test policy below stays NonCompliant.
+  - name: policy-democratic-csi
+    manifests:
+      - path: manifests
+  # Inform only: every controller replica available, every node pod ready, CSIDriver and classes
+  # present. Depend on this one for "the storage driver is up". No dependency either way: gating
+  # the enforcing policy on it would deadlock.
+  - name: policy-democratic-csi-test
+    remediationAction: inform
+    manifests:
+      - path: test/democratic-csi-ready.yaml

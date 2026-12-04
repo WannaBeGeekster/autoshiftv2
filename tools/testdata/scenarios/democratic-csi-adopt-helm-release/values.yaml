@@ -1,0 +1,28 @@
+# A per-cluster override, shaped exactly like autoshift/values/clusters/<cluster>.yaml and layered
+# on autoshift/values/clustersets/_example.yaml.
+#
+# democratic-csi taking over an existing release of the upstream Helm chart, installed with the
+# release name democratic-csi-nfs and two NFS StorageClasses. adoptHelmRelease must keep
+# app.kubernetes.io/managed-by: Helm in the immutable Deployment and DaemonSet selectors, or the
+# update is refused on the cluster. The example's iSCSI instance stays, not adopted, so its
+# selectors must say autoshift. The example's storage-nfs class and an instance named retired are
+# set to false, so neither may render. The driver configuration Secret is never rendered.
+clusters:
+  democratic-csi-adopt:
+    labels:
+      democratic-csi: 'true'
+    config:
+      democratic-csi:
+        instances:
+          democratic-csi-nfs:
+            driver: freenas-nfs
+            adoptHelmRelease: true
+            storageClasses:
+              storage-nfs: false
+              example-nfs:
+                fsType: nfs
+                mountOptions: [noatime, nfsvers=4]
+              example-nfs3:
+                fsType: nfs
+                mountOptions: [noatime, nfsvers=3]
+          retired: false

@@ -1830,6 +1830,78 @@ hubClusterSets:
           operatorLogLevel: Normal
 
       # =======================================================================
+      # democratic-csi. Requires the democratic-csi label.
+      # =======================================================================
+      # CSI drivers for ZFS-based storage such as TrueNAS, modeled on the upstream democratic-csi
+      # Helm chart. instances is a map keyed by instance name, the prefix of every object name; each
+      # one is a controller Deployment, a node DaemonSet, a CSIDriver and its classes. The driver
+      # configuration (storage host, SSH key or API key) is NEVER set here: create the Secret
+      # driverConfigSecretName, key driver-config-file.yaml, out of band (for example with External
+      # Secrets), and keep its driver: equal to driver below. false drops an instance or class from
+      # management; nothing is deleted. adoptHelmRelease takes over an existing chart release named
+      # like the instance. Images default to pinned versions; :latest is refused. See
+      # policies/community/democratic-csi/README.md.
+      democratic-csi:
+        namespace: democratic-csi              # default; created with privileged pod security
+        # images:                              # optional; each key overrides one pinned default
+        #   driver: 'ghcr.io/democratic-csi/democratic-csi:v1.9.5'
+        #   csiProxy: 'ghcr.io/democratic-csi/csi-grpc-proxy:v0.5.7'
+        #   attacher: 'registry.k8s.io/sig-storage/csi-attacher:v4.4.0'
+        #   provisioner: 'registry.k8s.io/sig-storage/csi-provisioner:v3.6.0'
+        #   resizer: 'registry.k8s.io/sig-storage/csi-resizer:v1.9.0'
+        #   snapshotter: 'registry.k8s.io/sig-storage/csi-snapshotter:v8.2.1'
+        #   nodeDriverRegistrar: 'registry.k8s.io/sig-storage/csi-node-driver-registrar:v2.9.0'
+        #   cleanup: 'docker.io/busybox:1.37.0'
+        instances:
+          democratic-csi-nfs:
+            csiDriverName: org.democratic-csi.nfs           # unique per cluster
+            driver: freenas-api-nfs                         # freenas-nfs, freenas-api-iscsi, zfs-generic-nfs, ...
+            driverConfigSecretName: democratic-csi-nfs-driver-config
+            adoptHelmRelease: false                         # true: keep the chart's managed-by: Helm selectors
+            logLevel: info                                  # error, warn, info, verbose, debug, silly
+            # extraCaCerts: |                               # PEM, trusted for the storage API
+            #   -----BEGIN CERTIFICATE-----
+            # csiDriver:
+            #   attachRequired: true
+            #   podInfoOnMount: true
+            #   fsGroupPolicy: ReadWriteOnceWithFSType      # None, File, ReadWriteOnceWithFSType
+            # controller:
+            #   replicas: 1
+            #   nodeSelector: {}
+            #   tolerations: []
+            storageClasses:
+              storage-nfs:
+                default: false
+                reclaimPolicy: Delete                       # Delete or Retain
+                allowVolumeExpansion: true
+                volumeBindingMode: Immediate                # Immediate or WaitForFirstConsumer
+                fsType: nfs
+                mountOptions: [noatime, nfsvers=4]
+                # parameters: {}                            # passed through as strings
+          democratic-csi-iscsi:
+            csiDriverName: org.democratic-csi.iscsi
+            driver: freenas-api-iscsi                       # iscsi drivers mount /etc/iscsi and /var/lib/iscsi
+            driverConfigSecretName: democratic-csi-iscsi-driver-config
+            node:
+              hostPID: false
+              mountLocaltime: true                          # false: no /etc/localtime host mount
+              # nodeSelector: {}
+              # tolerations: []
+              # extraEnv:                                   # node driver container only
+              #   - name: ISCSIADM_HOST_STRATEGY
+              #     value: nsenter
+            storageClasses:
+              storage-iscsi:
+                fsType: xfs
+                volumeBindingMode: WaitForFirstConsumer
+            volumeSnapshotClasses:
+              storage-iscsi-snapshot:
+                default: false
+                deletionPolicy: Delete                      # Delete or Retain
+                parameters:
+                  detachedSnapshots: 'false'
+
+      # =======================================================================
       # NVIDIA GPU Operator. Requires the nvidia-gpu-operator label.
       # =======================================================================
       # Same key as the version pin (config.nvidia-gpu-operator.versions). clusterPolicy is merged
@@ -2903,6 +2975,12 @@ hubClusterSets:
       local-storage-channel: stable
       local-storage-source: redhat-operators
       local-storage-source-namespace: openshift-marketplace
+
+      # =======================================================================
+      # democratic-csi: CSI drivers for ZFS-based storage such as TrueNAS, one per instance
+      # (settings in config.democratic-csi; each driver configuration Secret is created out of band)
+      # =======================================================================
+      democratic-csi: 'false'
 
       # =======================================================================
       # OpenShift Data Foundation

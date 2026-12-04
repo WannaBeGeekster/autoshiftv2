@@ -77,35 +77,25 @@ Both become string maps on the cluster. An unquoted true or 1000000 would not st
 {{ printf "%s: disconnected.mirrorRegistry.%s is not a recognized field (valid: %s)" $path $key (join ", " $validMirrorRegKeys) }}
     {{- end -}}
   {{- end -}}
-  {{- $mirrorEntries := ($mirrorReg.mirrors | default list) -}}
-  {{- if gt (len $mirrorEntries) 0 -}}
-    {{- if not $mirrorReg.host }}
-{{ printf "%s: disconnected.mirrorRegistry.host is required when mirrors are defined" $path }}
-    {{- end -}}
-    {{- range $idx, $entry := $mirrorEntries -}}
+  {{- /* host is required only by an entry that is not a full location. A mirror whose first segment
+         contains "." or ":", or is "localhost", names its own registry, the rule the policies apply. */ -}}
+  {{- range $listKey := (list "mirrors" "tagMirrors") -}}
+    {{- range $idx, $entry := ((index $mirrorReg $listKey) | default list) -}}
       {{- range $key, $_ := $entry -}}
         {{- if not (has $key $validMirrorEntryKeys) }}
-{{ printf "%s: disconnected.mirrorRegistry.mirrors[%d].%s is not a recognized field (valid: %s)" $path $idx $key (join ", " $validMirrorEntryKeys) }}
+{{ printf "%s: disconnected.mirrorRegistry.%s[%d].%s is not a recognized field (valid: %s)" $path $listKey $idx $key (join ", " $validMirrorEntryKeys) }}
         {{- end -}}
       {{- end -}}
       {{- if not (index $entry "source") }}
-{{ printf "%s: disconnected.mirrorRegistry.mirrors[%d].source is required" $path $idx }}
+{{ printf "%s: disconnected.mirrorRegistry.%s[%d].source is required" $path $listKey $idx }}
+      {{- end -}}
+      {{- $mirrorLoc := (index $entry "mirror" | default "" | toString) -}}
+      {{- $mirrorHead := (index (splitList "/" $mirrorLoc) 0) -}}
+      {{- $fullLocation := and $mirrorLoc (or (contains "." $mirrorHead) (contains ":" $mirrorHead) (eq $mirrorHead "localhost")) -}}
+      {{- if and (not $fullLocation) (not $mirrorReg.host) }}
+{{ printf "%s: disconnected.mirrorRegistry.host is required by %s[%d] (mirror '%s'), which is not a full location such as registry.example.com/path" $path $listKey $idx $mirrorLoc }}
       {{- end -}}
     {{- end -}}
-  {{- end -}}
-  {{- $tagMirrorEntries := ($mirrorReg.tagMirrors | default list) -}}
-  {{- range $idx, $entry := $tagMirrorEntries -}}
-    {{- range $key, $_ := $entry -}}
-      {{- if not (has $key $validMirrorEntryKeys) }}
-{{ printf "%s: disconnected.mirrorRegistry.tagMirrors[%d].%s is not a recognized field (valid: %s)" $path $idx $key (join ", " $validMirrorEntryKeys) }}
-      {{- end -}}
-    {{- end -}}
-    {{- if not (index $entry "source") }}
-{{ printf "%s: disconnected.mirrorRegistry.tagMirrors[%d].source is required" $path $idx }}
-    {{- end -}}
-  {{- end -}}
-  {{- if and (gt (len $tagMirrorEntries) 0) (not $mirrorReg.host) }}
-{{ printf "%s: disconnected.mirrorRegistry.host is required when tagMirrors are defined" $path }}
   {{- end -}}
   {{- $caRef := ($mirrorReg.caRef | default dict) -}}
   {{- if not (empty $caRef) -}}

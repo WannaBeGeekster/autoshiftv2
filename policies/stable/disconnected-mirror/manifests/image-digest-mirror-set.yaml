@@ -1,10 +1,17 @@
 # fromConfigMap fails the policy when rendered-config is missing, rather than rendering
 # nothing and reporting Compliant.
+#
+# Each mirrors[] and tagMirrors[] entry resolves by the rule container image references use: a
+# mirror whose first segment names a registry (it contains "." or ":", or is "localhost") is a full
+# location and is used as written. Any other mirror is a path under host, and an entry without one
+# gets host[/path]. host is required only by an entry that is not a full location. The
+# cluster-install and ACM provisioning templates apply the same rule, so install-time and
+# post-install mirrors agree.
 object-templates-raw: |
   {{hub $configYaml := (fromConfigMap .PolicyMetadata.namespace (printf "%s.rendered-config" .ManagedClusterName) "config" | default "" | fromYaml | default dict) hub}}
   {{hub $disconnected := (index $configYaml "disconnected" | default dict) hub}}
   {{hub $mirror := (index $disconnected "mirrorRegistry" | default dict) hub}}
-  {{hub $mirrorHost := (index $mirror "host") hub}}
+  {{hub $mirrorHost := (index $mirror "host" | default "") hub}}
   {{hub $mirrorPath := (index $mirror "path" | default "") hub}}
   {{hub $url := $mirrorHost hub}}
   {{hub if $mirrorPath hub}}
@@ -39,7 +46,11 @@ object-templates-raw: |
         {{hub range $_, $entry := $mirrors hub}}
         {{hub $source := (index $entry "source") hub}}
         {{hub $mirrorLoc := (index $entry "mirror" | default "") hub}}
-        {{hub if $mirrorLoc hub}}
+        {{hub $mirrorHead := (index (splitList "/" $mirrorLoc) 0) hub}}
+        {{hub if and $mirrorLoc (or (contains "." $mirrorHead) (contains ":" $mirrorHead) (eq $mirrorHead "localhost")) hub}}
+        {{hub else if not $mirrorHost hub}}
+        {{hub fail (printf "disconnected-mirror: mirror '%s' for source '%s' has no registry host, so mirrorRegistry.host is required (or give a full location such as registry.example.com/path)" $mirrorLoc $source) hub}}
+        {{hub else if $mirrorLoc hub}}
         {{hub $mirrorLoc = (printf "%s/%s" $mirrorHost $mirrorLoc) hub}}
         {{hub else hub}}
         {{hub $mirrorLoc = $url hub}}
@@ -60,7 +71,11 @@ object-templates-raw: |
         {{hub range $_, $entry := $mirrors hub}}
         {{hub $source := (index $entry "source") hub}}
         {{hub $mirrorLoc := (index $entry "mirror" | default "") hub}}
-        {{hub if $mirrorLoc hub}}
+        {{hub $mirrorHead := (index (splitList "/" $mirrorLoc) 0) hub}}
+        {{hub if and $mirrorLoc (or (contains "." $mirrorHead) (contains ":" $mirrorHead) (eq $mirrorHead "localhost")) hub}}
+        {{hub else if not $mirrorHost hub}}
+        {{hub fail (printf "disconnected-mirror: mirror '%s' for source '%s' has no registry host, so mirrorRegistry.host is required (or give a full location such as registry.example.com/path)" $mirrorLoc $source) hub}}
+        {{hub else if $mirrorLoc hub}}
         {{hub $mirrorLoc = (printf "%s/%s" $mirrorHost $mirrorLoc) hub}}
         {{hub else hub}}
         {{hub $mirrorLoc = $url hub}}
@@ -84,7 +99,11 @@ object-templates-raw: |
         {{hub range $_, $entry := $tagMirrors hub}}
         {{hub $source := (index $entry "source") hub}}
         {{hub $mirrorLoc := (index $entry "mirror" | default "") hub}}
-        {{hub if $mirrorLoc hub}}
+        {{hub $mirrorHead := (index (splitList "/" $mirrorLoc) 0) hub}}
+        {{hub if and $mirrorLoc (or (contains "." $mirrorHead) (contains ":" $mirrorHead) (eq $mirrorHead "localhost")) hub}}
+        {{hub else if not $mirrorHost hub}}
+        {{hub fail (printf "disconnected-mirror: mirror '%s' for source '%s' has no registry host, so mirrorRegistry.host is required (or give a full location such as registry.example.com/path)" $mirrorLoc $source) hub}}
+        {{hub else if $mirrorLoc hub}}
         {{hub $mirrorLoc = (printf "%s/%s" $mirrorHost $mirrorLoc) hub}}
         {{hub else hub}}
         {{hub $mirrorLoc = $url hub}}

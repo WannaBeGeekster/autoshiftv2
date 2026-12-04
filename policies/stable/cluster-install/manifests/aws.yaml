@@ -118,7 +118,11 @@ object-templates-raw: |
   {{- range $_, $entry := $mirrors }}
   {{- $source := (index $entry "source") }}
   {{- $mirrorLoc := (index $entry "mirror" | default "") }}
-  {{- if $mirrorLoc }}
+  {{- $mirrorHead := (index (splitList "/" $mirrorLoc) 0) }}
+  {{- if and $mirrorLoc (or (contains "." $mirrorHead) (contains ":" $mirrorHead) (eq $mirrorHead "localhost")) }}
+  {{- else if not $mirrorHost }}
+  {{- fail (printf "mirror '%s' for source '%s' has no registry host, so disconnected.mirrorRegistry.host is required (or give a full location such as registry.example.com/path)" $mirrorLoc $source) }}
+  {{- else if $mirrorLoc }}
   {{- $mirrorLoc = (printf "%s/%s" $mirrorHost $mirrorLoc) }}
   {{- else }}
   {{- $mirrorLoc = $mirrorUrl }}

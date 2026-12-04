@@ -91,7 +91,11 @@ object-templates-raw: |
           {{hub- range $_, $entry := $mirrors hub}}
           {{hub- $source := (index $entry "source") hub}}
           {{hub- $mirrorLoc := (index $entry "mirror" | default "") hub}}
-          {{hub- if $mirrorLoc hub}}
+          {{hub- $mirrorHead := (index (splitList "/" $mirrorLoc) 0) hub}}
+          {{hub- if and $mirrorLoc (or (contains "." $mirrorHead) (contains ":" $mirrorHead) (eq $mirrorHead "localhost")) hub}}
+          {{hub- else if not $mirrorHost hub}}
+          {{hub- fail (printf "mirror '%s' for source '%s' has no registry host, so disconnected.mirrorRegistry.host is required (or give a full location such as registry.example.com/path)" $mirrorLoc $source) hub}}
+          {{hub- else if $mirrorLoc hub}}
           {{hub- $mirrorLoc = (printf "%s/%s" $mirrorHost $mirrorLoc) hub}}
           {{hub- else hub}}
           {{hub- $mirrorLoc = $mirrorUrl hub}}

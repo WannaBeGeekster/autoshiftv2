@@ -213,6 +213,14 @@ disconnected:
       publisher: Red Hat
 ```
 
+Each `mirrors` and `tagMirrors` entry resolves the same way at install time and after install:
+
+- A `mirror` whose first segment names a registry, because it contains `.` or `:` or is `localhost`, is a full location and is used as written, for example `mirror: quay.example.com/ocp/release`. Container image references follow the same rule. Use this form to send a source to a different registry than `host`.
+- Any other `mirror` is a path under `host`: `mirror: openshift/release` renders `mirror.example.com:5000/openshift/release`.
+- An entry without `mirror` renders `host/path`.
+
+`host` is optional when every entry is a full location and no `catalogs` are set. An entry or catalog that needs `host` without one fails with a message that names it. A relative path whose first segment contains a dot is read as a registry, so write such a path as a full location instead.
+
 When `disconnected.mirrorRegistry` is configured:
 
 - **`ClusterImageSet`** `releaseImage` points to the mirror registry instead of `quay.io` (the Assisted Installer does NOT use IDMS for pulling the release image)

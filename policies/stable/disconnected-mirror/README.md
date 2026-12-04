@@ -56,7 +56,7 @@ config:
         namespace: 'cluster-install-secrets'
       mirrors:                         # ImageDigestMirrorSet, digest pulls
         - source: 'registry.redhat.io'
-          mirror: 'rhel'               # a path on host, never a full registry URL
+          mirror: 'rhel'               # a path on host, or a full location
       tagMirrors:                      # ImageTagMirrorSet, tag pulls
         - source: 'docker.io/hashicorp'
           mirror: 'hashicorp'
@@ -79,13 +79,23 @@ policy owns the ConfigMap with `mustonlyhave`: removing an entry removes its sig
 cluster, and signatures applied by hand are removed too. Keep an entry for every release a cluster
 might still move to. See [Disconnected clusters](../../../docs/ocp-upgrade.md#disconnected-clusters).
 
-Each `mirrors` and `tagMirrors` entry pairs a full image name with a path on the mirror:
+Each `mirrors` and `tagMirrors` entry pairs a full image name with a location on the mirror:
 
 | Field | Contains a registry | What it is |
 |---|---|---|
 | `source` | Always | The image name a cluster pulls, as written in the image reference. Copy it from the left side of oc-mirror's `idms-oc-mirror.yaml` |
-| `mirror` | Never | A path under `host`. Every consumer prefixes `host`, so writing the registry here produces it twice |
-| `host` | Is the registry | Written once |
+| `mirror` | Optional | A path under `host`, or a full location. Without it, the entry uses `host[/path]` |
+| `host` | Is the registry | Written once. Optional when every entry is a full location and no `catalogs` are set |
+
+A `mirror` whose first segment names a registry, because it contains `.` or `:` or is `localhost`,
+is a full location and is used as written. Container image references follow the same rule. Use it
+to send one source to a different registry than `host`. Any other `mirror` is a path, and
+`host` is added in front of it: `rhel` becomes `registry.example.com:5000/rhel`. A path whose first
+segment contains a dot is therefore read as a registry, so write it as a full location instead. An
+entry that needs `host` when none is set fails the policy with a message that names the entry, and
+so do `catalogs` without `host`. The cluster-install and Red Hat Advanced Cluster Management
+provisioning policies resolve entries by the same rule, so install-time and postinstall mirrors
+match.
 
 A `source` can be a registry you own. A spoke that reads its update graph from the hub's OpenShift
 Update Service is told to pull releases from the hub's mirror, so that name is its `source`.

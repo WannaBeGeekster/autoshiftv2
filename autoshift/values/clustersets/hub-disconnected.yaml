@@ -68,8 +68,8 @@ hubClusterSets:
             name: 'hub-mirror-ca'
             key: 'ca-bundle.crt'
           # source is the image name a cluster pulls, registry included, from the left side of
-          # oc-mirror's idms-oc-mirror.yaml and itms-oc-mirror.yaml. mirror is only the path under
-          # host; AutoShift adds the host, so never write the registry there.
+          # oc-mirror's idms-oc-mirror.yaml and itms-oc-mirror.yaml. mirror is the path under host;
+          # AutoShift adds the host. A mirror that begins with a registry is used as written.
           mirrors:
             - source: 'quay.io/openshift-release-dev/ocp-release'
               mirror: 'openshift/release-images'

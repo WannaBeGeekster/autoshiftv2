@@ -36,8 +36,9 @@ managedClusterSets:
           caRef:
             name: 'site1-mirror-ca'
             key: 'ca-bundle.crt'
-          # source is the image name a spoke pulls, registry included. mirror is only the path under
-          # host; AutoShift adds registry.site1.example.com:8443.
+          # source is the image name a spoke pulls, registry included. mirror is the path under host;
+          # AutoShift adds registry.site1.example.com:8443. A mirror that begins with a registry is
+          # used as written.
           mirrors:
             # The one source on a registry you own. The hub's Update Service names its releases on
             # the hub's mirror, so that is the image name spokes are told to pull. Redirect it here.

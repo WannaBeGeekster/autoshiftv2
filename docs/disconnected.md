@@ -94,17 +94,19 @@ Replace the example hosts, CA references and signatures with your own. The keys 
 | Key | Required | Notes |
 |---|---|---|
 | `disconnected-mirror` label | yes | Places the mirror policies and moves every operator to `<source>-<mirror-catalog-suffix>` |
-| `config.disconnected.mirrorRegistry.host` | yes | `host:port`. Every `mirror` value is a path under it |
+| `config.disconnected.mirrorRegistry.host` | unless every `mirror` is a full location and no `catalogs` are set | `host:port`. A `mirror` that is not a full location is a path under it |
 | `config.disconnected.mirrorRegistry.ca` or `caRef` | when the certificate is private | `caRef` names a ConfigMap on the hub that manages the cluster, created out of band. AutoShift copies the CA to each cluster |
-| `config.disconnected.mirrorRegistry.mirrors`, `tagMirrors` | yes | `source` is the full image name, registry included; `mirror` is a path under `host`, never a registry |
+| `config.disconnected.mirrorRegistry.mirrors`, `tagMirrors` | yes | `source` is the full image name, registry included; `mirror` is a path under `host`, or a full location |
 | `config.disconnected.catalogs` | yes | Each `source` is the base name the operator policies use, such as `redhat-operators` |
 | `config.disconnected.releaseSignatures` | yes | `[]` for none. The list is the whole set: removing an entry removes its signatures from the clusters |
 | `update-service` label | on the clusters that serve the graph | Usually the hub only |
 
 Copy each `source` from the left side of oc-mirror's `idms-oc-mirror.yaml` as written, and each
-`mirror` from the right side with the host removed. AutoShift adds `host` to every `mirror`, so a
-registry written there is doubled. For the same reason, the CA for a spoke site lives on the hub:
-`caRef` is read where the policy is placed, and one ConfigMap per site serves every cluster at it.
+`mirror` from the right side, either with the host removed or in full. A `mirror` whose first
+segment names a registry, because it contains `.` or `:` or is `localhost`, is a full location and
+is used as written. Any other `mirror` is a path, and AutoShift adds `host` in front of it. An entry
+without `mirror` uses `host[/path]`. The CA for a spoke site lives on the hub: `caRef` is read where
+the policy is placed, and one ConfigMap per site serves every cluster at it.
 
 When spokes use a different mirror from the hub that serves their update graph, the graph names
 release images on the hub's mirror. Add a `mirrors` entry from the hub's

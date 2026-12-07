@@ -1,0 +1,124 @@
+# StorageClasses for the CIFS/SMB CSI driver, from config.smb-csi-driver.storageClasses. Optional: with
+# no storageClasses key, or an empty map, no StorageClass is created and the policy is Compliant. The
+# operator itself creates no StorageClass.
+#
+#   config:
+#     smb-csi-driver:
+#       storageClasses:
+#         smb-example:                         # the StorageClass name (a DNS-1123 subdomain)
+#           source: //smb.example.com/share    # required, //<server>/<share>
+#           subDir: team-a                     # optional, a directory under the share
+#           secretRef:                         # required: a Secret you create out of band
+#             name: smb-credentials            #   with keys username and password
+#             namespace: smb-secrets           #   (and optionally domain)
+#           mountOptions:                      # optional, passed through as given
+#             - dir_mode=0777
+#             - file_mode=0777
+#           reclaimPolicy: Delete              # optional, Delete (default) or Retain
+#           volumeBindingMode: Immediate       # optional, Immediate (default) or WaitForFirstConsumer
+#         retired-class: false                 # false: not managed (a cluster file can drop a class)
+#
+# A map keyed by StorageClass name, because AutoShift replaces lists whole when it merges values.
+#
+# The Secret is referenced by name only, for both the provisioner (creates and deletes the
+# per-volume directory) and node-stage (mounts) steps. Credentials never appear in values.
+#
+# Any invalid entry fails the hub template with every error listed, and nothing is applied. This is
+# its own Policy so that a configuration mistake here cannot block the ClusterCSIDriver.
+#
+# StorageClass parameters, mountOptions, and reclaimPolicy are immutable. Changing one in values
+# makes this policy NonCompliant until the StorageClass is deleted by hand, after which it is created
+# again with the new values. Existing PersistentVolumes keep the values they were provisioned with.
+# A class removed from values is not deleted.
+object-templates-raw: |
+  {{hub- $rcm := (lookup "v1" "ConfigMap" .PolicyMetadata.namespace (printf "%s.rendered-config" .ManagedClusterName)) | default dict hub}}
+  {{hub- $cfg := index ($rcm.data | default dict) "config" | default "" | fromYaml hub}}
+  {{hub- if not (kindIs "map" $cfg) hub}}{{hub- $cfg = dict hub}}{{hub- end hub}}
+  {{hub- $smb := index $cfg "smb-csi-driver" hub}}
+  {{hub- if not (kindIs "map" $smb) hub}}{{hub- $smb = dict hub}}{{hub- end hub}}
+  {{hub- $raw := index $smb "storageClasses" hub}}
+  {{hub- if kindIs "invalid" $raw hub}}{{hub- $raw = dict hub}}{{hub- end hub}}
+  {{hub- if not (kindIs "map" $raw) hub}}{{hub- fail "smb-csi-driver: config.smb-csi-driver.storageClasses is not a map keyed by StorageClass name" hub}}{{hub- end hub}}
+  {{hub- $subdomain := "^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$" hub}}
+  {{hub- $scKeys := list "source" "subDir" "secretRef" "mountOptions" "reclaimPolicy" "volumeBindingMode" hub}}
+  {{hub- $errs := list hub}}
+  {{hub- $classes := dict hub}}
+  {{hub- range $name, $s := $raw hub}}
+  {{hub- if not (and (le (len $name) 253) (regexMatch $subdomain $name)) hub}}
+  {{hub- $errs = append $errs (printf "%s: is not a valid StorageClass name (a DNS-1123 subdomain)" ($name | toJson)) hub}}
+  {{hub- else if and (kindIs "bool" $s) (not $s) hub}}
+  {{hub- else if not (kindIs "map" $s) hub}}
+  {{hub- $errs = append $errs (printf "%s: is not a map of StorageClass settings, or false" $name) hub}}
+  {{hub- else hub}}
+  {{hub- $e := list hub}}
+  {{hub- range $k, $_ := $s hub}}{{hub- if not (has $k $scKeys) hub}}{{hub- $e = append $e (printf "key %s is not one of %s" ($k | toJson) (join ", " $scKeys)) hub}}{{hub- end hub}}{{hub- end hub}}
+  {{hub- $source := index $s "source" hub}}
+  {{hub- if not (and (kindIs "string" $source) (regexMatch "^//[^/\\s]+/[^\\s]+$" $source)) hub}}
+  {{hub- $e = append $e "source: is required, in the form //<server>/<share>" hub}}
+  {{hub- end hub}}
+  {{hub- $subDir := "" hub}}
+  {{hub- if hasKey $s "subDir" hub}}
+  {{hub- if kindIs "string" (index $s "subDir") hub}}{{hub- $subDir = index $s "subDir" hub}}{{hub- else hub}}{{hub- $e = append $e "subDir: is not a string" hub}}{{hub- end hub}}
+  {{hub- end hub}}
+  {{hub- $ref := index $s "secretRef" hub}}
+  {{hub- $refName := "" hub}}
+  {{hub- $refNs := "" hub}}
+  {{hub- if not (kindIs "map" $ref) hub}}
+  {{hub- $e = append $e "secretRef: is required, a map with name and namespace" hub}}
+  {{hub- else hub}}
+  {{hub- $refName = index $ref "name" | default "" hub}}
+  {{hub- $refNs = index $ref "namespace" | default "" hub}}
+  {{hub- if not (and (kindIs "string" $refName) (le (len $refName) 253) (regexMatch $subdomain $refName)) hub}}{{hub- $e = append $e "secretRef.name: is required, a Secret name" hub}}{{hub- end hub}}
+  {{hub- if not (and (kindIs "string" $refNs) (le (len $refNs) 63) (regexMatch "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$" $refNs)) hub}}{{hub- $e = append $e "secretRef.namespace: is required, a namespace name" hub}}{{hub- end hub}}
+  {{hub- end hub}}
+  {{hub- $mountOptions := list hub}}
+  {{hub- if hasKey $s "mountOptions" hub}}
+  {{hub- $mo := index $s "mountOptions" hub}}
+  {{hub- if not (kindIs "slice" $mo) hub}}
+  {{hub- $e = append $e "mountOptions: is not a list" hub}}
+  {{hub- else hub}}
+  {{hub- range $o := $mo hub}}{{hub- if kindIs "string" $o hub}}{{hub- $mountOptions = append $mountOptions $o hub}}{{hub- else hub}}{{hub- $e = append $e (printf "mountOptions: %v is not a string" $o) hub}}{{hub- end hub}}{{hub- end hub}}
+  {{hub- end hub}}
+  {{hub- end hub}}
+  {{hub- $reclaim := index $s "reclaimPolicy" | default "Delete" hub}}
+  {{hub- if not (has $reclaim (list "Delete" "Retain")) hub}}{{hub- $e = append $e "reclaimPolicy: is not Delete or Retain" hub}}{{hub- end hub}}
+  {{hub- $binding := index $s "volumeBindingMode" | default "Immediate" hub}}
+  {{hub- if not (has $binding (list "Immediate" "WaitForFirstConsumer")) hub}}{{hub- $e = append $e "volumeBindingMode: is not Immediate or WaitForFirstConsumer" hub}}{{hub- end hub}}
+  {{hub- if $e hub}}
+  {{hub- $errs = append $errs (printf "%s: %s" $name (join "; " $e)) hub}}
+  {{hub- else hub}}
+  {{hub- $_ := set $classes $name (dict "source" $source "subDir" $subDir "secretName" $refName "secretNamespace" $refNs "mountOptions" $mountOptions "reclaimPolicy" $reclaim "volumeBindingMode" $binding) hub}}
+  {{hub- end hub}}
+  {{hub- end hub}}
+  {{hub- end hub}}
+  {{hub- if $errs hub}}{{hub- fail (printf "smb-csi-driver: config.smb-csi-driver.storageClasses is invalid: %s" (join " | " $errs)) hub}}{{hub- end hub}}
+  {{- /* Always one satisfied assertion, so the ConfigurationPolicy is never empty when no class is configured: the ClusterCSIDriver exists (this policy depends on it), and naming it changes nothing. */}}
+  - complianceType: musthave
+    objectDefinition:
+      apiVersion: operator.openshift.io/v1
+      kind: ClusterCSIDriver
+      metadata:
+        name: smb.csi.k8s.io
+  {{hub- range $name, $c := $classes hub}}
+  - complianceType: musthave
+    objectDefinition:
+      apiVersion: storage.k8s.io/v1
+      kind: StorageClass
+      metadata:
+        name: {{hub $name | toJson hub}}
+      provisioner: smb.csi.k8s.io
+      parameters:
+        source: {{hub $c.source | toJson hub}}
+        {{hub- if $c.subDir hub}}
+        subDir: {{hub $c.subDir | toJson hub}}
+        {{hub- end hub}}
+        csi.storage.k8s.io/provisioner-secret-name: {{hub $c.secretName | toJson hub}}
+        csi.storage.k8s.io/provisioner-secret-namespace: {{hub $c.secretNamespace | toJson hub}}
+        csi.storage.k8s.io/node-stage-secret-name: {{hub $c.secretName | toJson hub}}
+        csi.storage.k8s.io/node-stage-secret-namespace: {{hub $c.secretNamespace | toJson hub}}
+      reclaimPolicy: {{hub $c.reclaimPolicy | toJson hub}}
+      volumeBindingMode: {{hub $c.volumeBindingMode | toJson hub}}
+      {{hub- if $c.mountOptions hub}}
+      mountOptions: {{hub $c.mountOptions | toJson hub}}
+      {{hub- end hub}}
+  {{hub- end hub}}

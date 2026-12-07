@@ -1,0 +1,72 @@
+apiVersion: policy.open-cluster-management.io/v1
+kind: PolicyGenerator
+metadata:
+  name: smb-csi-driver
+# Per-deployment scalars (${...}) are substituted by the repo-server CMP (envsubst/sed) BEFORE
+# `kustomize build` runs. They live here and in placement.yaml, never in manifests/ or test/, whose
+# templates contain `$vars` that substitution would clobber.
+#
+# Layout:
+#   manifests/ desired state to APPLY (remediationAction: ${REMEDIATION}, dry-run aware)
+#   test/      assertions to OBSERVE (always remediationAction: inform, each its own Policy so an
+#              enforcing root cannot clobber it)
+# Keep placement.yaml at the directory root, outside any manifests path.
+#
+# Policy graph (each arrow is a dependency that must be Compliant first):
+#   operator-install -> operator-test (inform)
+#     -> config (ClusterCSIDriver) -> test (inform, driver running) -> storage-classes
+placementBindingDefaults:
+  name: binding-policy-smb-csi-driver
+policyDefaults:
+  namespace: ${POLICY_NAMESPACE}
+  # ${REMEDIATION} = inform when autoshift.dryRun, else enforce.
+  remediationAction: ${REMEDIATION}
+  severity: high
+  # The test/ files and storage-classes use object-templates-raw, which must be its own
+  # ConfigurationPolicy, so nothing is consolidated.
+  consolidateManifests: false
+  evaluationInterval:
+    compliant: ${EVAL_COMPLIANT}
+    noncompliant: ${EVAL_NONCOMPLIANT}
+  standards:
+    - NIST SP 800-53
+  categories:
+    - CM Configuration Management
+  controls:
+    - CM-2 Baseline Configuration
+  # Placement authored by us (placement.yaml at the dir root, full fidelity); PG includes it and
+  # generates only the PlacementBinding.
+  placement:
+    placementPath: placement.yaml
+policies:
+  # 1) Operator install: OperatorPolicy only (the platform namespace is never created or owned).
+  - name: policy-smb-csi-driver-operator-install
+    manifests:
+      - path: manifests/operator-install
+  # 1-test) The operator CSV reports Succeeded.
+  - name: policy-smb-csi-driver-operator-test
+    remediationAction: inform
+    dependencies:
+      - name: policy-smb-csi-driver-operator-install
+    manifests:
+      - path: test/operator-ready.yaml
+  # 2) ClusterCSIDriver smb.csi.k8s.io: without it the operator deploys no driver.
+  - name: policy-smb-csi-driver-config
+    dependencies:
+      - name: policy-smb-csi-driver-operator-test
+    manifests:
+      - path: manifests/config
+  # 2-test) The driver is running: ClusterCSIDriver conditions, controller, and node pods.
+  - name: policy-smb-csi-driver-test
+    remediationAction: inform
+    dependencies:
+      - name: policy-smb-csi-driver-config
+    manifests:
+      - path: test/driver-ready.yaml
+  # 3) Optional StorageClasses from config.smb-csi-driver.storageClasses. Its own Policy so that an
+  #    invalid entry, which fails the hub template, cannot block the ClusterCSIDriver.
+  - name: policy-smb-csi-driver-storage-classes
+    dependencies:
+      - name: policy-smb-csi-driver-test
+    manifests:
+      - path: manifests/storage-classes

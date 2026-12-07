@@ -1,0 +1,32 @@
+# Inform only (policy-smb-csi-driver-operator-test): the operator's ClusterServiceVersion
+# reports phase Succeeded.
+#
+# openshift-cluster-csi-drivers also holds copied CSVs of every AllNamespaces operator on the
+# cluster, so a check on "any CSV in the namespace" would pass without this operator. The CSV name is
+# read from the Subscription's status.installedCSV instead. Until OLM has installed a CSV, the check
+# asserts that the Subscription is at its latest known version, which stays NonCompliant meanwhile.
+object-templates-raw: |
+  {{hub- $subName := index .ManagedClusterLabels "autoshift.io/smb-csi-driver-subscription-name" | default "smb-csi-driver-operator" hub}}
+  {{- $sub := (lookup "operators.coreos.com/v1alpha1" "Subscription" "openshift-cluster-csi-drivers" {{hub $subName | toJson hub}}) }}
+  {{- $csv := (dig "status" "installedCSV" "" ($sub | default (dict))) }}
+  {{- if $csv }}
+  - complianceType: musthave
+    objectDefinition:
+      apiVersion: operators.coreos.com/v1alpha1
+      kind: ClusterServiceVersion
+      metadata:
+        name: {{ $csv | toJson }}
+        namespace: openshift-cluster-csi-drivers
+      status:
+        phase: Succeeded
+  {{- else }}
+  - complianceType: musthave
+    objectDefinition:
+      apiVersion: operators.coreos.com/v1alpha1
+      kind: Subscription
+      metadata:
+        name: {{hub $subName | toJson hub}}
+        namespace: openshift-cluster-csi-drivers
+      status:
+        state: AtLatestKnown
+  {{- end }}

@@ -1,0 +1,22 @@
+# A per-cluster override, shaped exactly like autoshift/values/clusters/<cluster>.yaml and layered
+# on autoshift/values/clustersets/_example.yaml.
+#
+# The Red Hat CIFS/SMB CSI Driver Operator enabled, with one StorageClass that sets only the required
+# keys and one that a cluster file drops. _example.yaml sets every StorageClass key explicitly, so
+# without this scenario the defaults (reclaimPolicy Delete, volumeBindingMode Immediate, no subDir,
+# no mountOptions) and the `false` entry never render. It also guards that the operator install never
+# renders the openshift-cluster-csi-drivers Namespace, a platform namespace this policy must not own.
+clusters:
+  smb-csi-driver:
+    labels:
+      smb-csi-driver: 'true'
+    config:
+      smb-csi-driver:
+        storageClasses:
+          # Declared in _example.yaml; false drops it on this cluster.
+          smb-example: false
+          smb-defaults:
+            source: //smb.example.com/defaults
+            secretRef:
+              name: smb-credentials
+              namespace: smb-secrets

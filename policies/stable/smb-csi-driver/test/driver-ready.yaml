@@ -1,0 +1,44 @@
+# Inform only (policy-smb-csi-driver-test): the CIFS/SMB CSI driver is running.
+#   - ClusterCSIDriver smb.csi.k8s.io reports its controller and node services Available. The
+#     operator names these conditions after its controllers, with the prefix Samba.
+#   - The controller Deployment smb-csi-driver-controller is Available.
+#   - Every scheduled pod of the node DaemonSet smb-csi-driver-node is ready. The desired count is
+#     read from the DaemonSet itself, so the check follows the number of nodes.
+object-templates-raw: |
+  - complianceType: musthave
+    objectDefinition:
+      apiVersion: operator.openshift.io/v1
+      kind: ClusterCSIDriver
+      metadata:
+        name: smb.csi.k8s.io
+      status:
+        conditions:
+          - type: SambaDriverControllerServiceControllerAvailable
+            status: 'True'
+          - type: SambaDriverNodeServiceControllerAvailable
+            status: 'True'
+  - complianceType: musthave
+    objectDefinition:
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata:
+        name: smb-csi-driver-controller
+        namespace: openshift-cluster-csi-drivers
+      status:
+        conditions:
+          - type: Available
+            status: 'True'
+  {{- $ds := (lookup "apps/v1" "DaemonSet" "openshift-cluster-csi-drivers" "smb-csi-driver-node") }}
+  {{- $desired := (dig "status" "desiredNumberScheduled" 0 ($ds | default (dict))) }}
+  - complianceType: musthave
+    objectDefinition:
+      apiVersion: apps/v1
+      kind: DaemonSet
+      metadata:
+        name: smb-csi-driver-node
+        namespace: openshift-cluster-csi-drivers
+      {{- if $desired }}
+      status:
+        numberReady: {{ $desired }}
+        numberAvailable: {{ $desired }}
+      {{- end }}

@@ -133,6 +133,7 @@ Every managed operator supports version control through its respective label:
 | Compliance Operator         | `compliance-version`    | `compliance-operator.v1.8.0`                       |
 | LVM Storage                 | `lvm-version`           | `lvms-operator.v4.22.0`                            |
 | Local Storage               | `local-storage-version` | `local-storage-operator.v4.22.0-202608122145`      |
+| CIFS/SMB CSI Driver         | `smb-csi-driver-version` | `smb-csi-driver-operator.v4.22.0-202611210521`    |
 | NMState                     | `nmstate-version`       | `kubernetes-nmstate-operator.4.22.0-202608130510`  |
 | OpenShift Virtualization    | `virt-version`          | `kubevirt-hyperconverged-operator.v4.22.6`         |
 | Multicluster Global Hub     | `global-hub-version`    | `multicluster-global-hub-operator-rh.v1.8.0`       |
@@ -1149,6 +1150,22 @@ team deploys into.
 | `local-storage-version`               | string            | (optional)                | Specific CSV version for controlled upgrades |
 | `local-storage-source`                | string            | `redhat-operators`        | Operator catalog source |
 | `local-storage-source-namespace`      | string            | `openshift-marketplace`   | Catalog namespace |
+
+### CIFS/SMB CSI Driver Operator
+
+Installs the Red Hat CIFS/SMB CSI Driver Operator in `openshift-cluster-csi-drivers`, then creates
+the `smb.csi.k8s.io` `ClusterCSIDriver` that makes the operator deploy the driver. The optional
+`config.smb-csi-driver.storageClasses` map creates StorageClasses that reference a Secret by name.
+See the [policy README](../policies/stable/smb-csi-driver/README.md).
+
+| Variable                              | Type              | Default Value             | Notes |
+|---------------------------------------|-------------------|---------------------------|-------|
+| `smb-csi-driver`                      | bool              | `false`                   | If not set the CIFS/SMB CSI Driver Operator will not be managed |
+| `smb-csi-driver-subscription-name`    | string            | `smb-csi-driver-operator` | Operator package name |
+| `smb-csi-driver-channel`              | string            | `stable`                  | Operator channel |
+| `smb-csi-driver-version`              | string            | (optional)                | Specific CSV version for controlled upgrades |
+| `smb-csi-driver-source`               | string            | `redhat-operators`        | Operator catalog source |
+| `smb-csi-driver-source-namespace`     | string            | `openshift-marketplace`   | Catalog namespace |
 
 ### Ansible automation platform
 

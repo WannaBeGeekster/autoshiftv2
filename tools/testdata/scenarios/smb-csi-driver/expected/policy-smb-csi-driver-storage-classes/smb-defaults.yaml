@@ -1,0 +1,17 @@
+# Only source and secretRef are set: the policy fills in the defaults and omits the optional keys.
+# The one Secret serves both the provisioner and node-stage steps.
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: smb-defaults
+provisioner: smb.csi.k8s.io
+parameters:
+  source: //smb.example.com/defaults
+  subDir: null
+  csi.storage.k8s.io/provisioner-secret-name: smb-credentials
+  csi.storage.k8s.io/provisioner-secret-namespace: smb-secrets
+  csi.storage.k8s.io/node-stage-secret-name: smb-credentials
+  csi.storage.k8s.io/node-stage-secret-namespace: smb-secrets
+reclaimPolicy: Delete
+volumeBindingMode: Immediate
+mountOptions: null

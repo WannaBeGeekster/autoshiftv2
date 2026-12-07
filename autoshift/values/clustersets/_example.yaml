@@ -1999,6 +1999,29 @@ hubClusterSets:
             authMethod: "password"
             sanType: "nvme"
       # =======================================================================
+      # CIFS/SMB CSI Driver Operator (smb-csi-driver label). Optional StorageClasses,
+      # keyed by StorageClass name. secretRef names a Secret you create out of band
+      # (keys username and password); credentials never go in values.
+      # =======================================================================
+      smb-csi-driver:
+        # Pin to specific CSV(s). Omit to track the channel.
+        # versions:
+        #   - 'smb-csi-driver-operator.vX.Y.Z'
+        # startingCSV: 'smb-csi-driver-operator.vX.Y.Z'
+        storageClasses:
+          smb-example:
+            source: //smb.example.com/share        # required, //<server>/<share>
+            subDir: team-a                         # optional
+            secretRef:                             # required
+              name: smb-credentials
+              namespace: smb-secrets
+            mountOptions:                          # optional
+              - dir_mode=0777
+              - file_mode=0777
+              - vers=3.0
+            reclaimPolicy: Delete                  # Delete (default) or Retain
+            volumeBindingMode: Immediate           # Immediate (default) or WaitForFirstConsumer
+      # =======================================================================
       # Developer OpenShift GitOps (team ArgoCD instances)
       # Per-team ArgoCD spec (RBAC + resource sizing). Which teams deploy, and
       # in which mode, is driven by the cluster labels gitops-dev /
@@ -2903,6 +2926,18 @@ hubClusterSets:
       local-storage-channel: stable
       local-storage-source: redhat-operators
       local-storage-source-namespace: openshift-marketplace
+
+      # =======================================================================
+      # CIFS/SMB CSI Driver Operator (Red Hat). Installs the operator in
+      # openshift-cluster-csi-drivers and creates the smb.csi.k8s.io ClusterCSIDriver.
+      # StorageClasses come from config.smb-csi-driver.
+      # =======================================================================
+      smb-csi-driver: 'false'
+      smb-csi-driver-subscription-name: smb-csi-driver-operator
+      smb-csi-driver-version: 'smb-csi-driver-operator.v4.22.0-202611210521'
+      smb-csi-driver-channel: stable
+      smb-csi-driver-source: redhat-operators
+      smb-csi-driver-source-namespace: openshift-marketplace
 
       # =======================================================================
       # OpenShift Data Foundation

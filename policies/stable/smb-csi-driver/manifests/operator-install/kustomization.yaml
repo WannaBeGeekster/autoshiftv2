@@ -1,0 +1,54 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+# Renders the shared components/operator-install chart, which owns the OperatorPolicy structure. The
+# per-operator ACM lookups below are the visible, greppable inputs: every
+# autoshift.io/smb-csi-driver-* label this operator consumes is here.
+# ${REMEDIATION} is substituted by the CMP before kustomize runs.
+#
+# The operator supports only the AllNamespaces install mode and installs into
+# openshift-cluster-csi-drivers, a platform namespace that the cluster storage operator creates on
+# every cluster. The chart always emits the install Namespace; the patch below drops it, so this
+# policy never creates, labels, or owns that namespace. targetNamespaces is left unset, so the
+# OperatorPolicy reuses an OperatorGroup already in the namespace (another CSI driver operator may
+# have created one), or creates an AllNamespaces one named after the namespace. A second
+# OperatorGroup in one namespace stops OLM, which is why the lookup default is kept.
+helmGlobals:
+  chartHome: ../../../../../components/
+helmCharts:
+  - name: operator-install
+    releaseName: smb-csi-driver
+    valuesInline:
+      name: smb-csi-driver
+      namespace: openshift-cluster-csi-drivers
+      remediation: ${REMEDIATION}
+      policyNamespace: ${POLICY_NAMESPACE}
+      subscription:
+        name: '{{hub index .ManagedClusterLabels "autoshift.io/smb-csi-driver-subscription-name" | default "smb-csi-driver-operator" hub}}'
+        channel: '{{hub index .ManagedClusterLabels "autoshift.io/smb-csi-driver-channel" | default "stable" hub}}'
+        source: '{{hub $base := (index .ManagedClusterLabels "autoshift.io/smb-csi-driver-source" | default "redhat-operators") hub}}{{hub ternary (printf "%s-%s" $base (index .ManagedClusterLabels "autoshift.io/mirror-catalog-suffix" | default "mirror")) $base (eq (index .ManagedClusterLabels "autoshift.io/disconnected-mirror" | default "false") "true") hub}}'
+        sourceNamespace: '{{hub index .ManagedClusterLabels "autoshift.io/smb-csi-driver-source-namespace" | default "openshift-marketplace" hub}}'
+        # Version resolution (config lives in the rendered-config ConfigMap on the hub):
+        #   config mode (config.smb-csi-driver.versions set): versions = that list; startingCSV = config.smb-csi-driver.startingCSV
+        #     (explicit: the list says what is ALLOWED, not where to START; default "" lets OLM pick).
+        #   label mode (no config): versions = [smb-csi-driver-version label]; startingCSV = that same version.
+        # $vers is computed here and reused by `versions` below.
+        startingCSV: |-
+          {{hub- $cfg := (index (index (index ((lookup "v1" "ConfigMap" "${POLICY_NAMESPACE}" (printf "%s.rendered-config" .ManagedClusterName)) | default dict) "data" | default dict) "config" | default "" | fromYaml | default dict) "smb-csi-driver" | default dict) hub}}
+          {{hub- $cfgVers := (dig "versions" (list) $cfg) hub}}
+          {{hub- $isCfg := (not (empty $cfgVers)) hub}}
+          {{hub- $labelVer := (index .ManagedClusterLabels "autoshift.io/smb-csi-driver-version" | default "") hub}}
+          {{hub- $vers := (ternary $cfgVers (ternary (list) (list $labelVer) (empty $labelVer)) $isCfg) hub}}
+          {{hub- (ternary (dig "startingCSV" "" $cfg) $labelVer $isCfg) hub}}
+      # versions reuses $vers set in startingCSV above (same policy, resolves after it).
+      versions: '{{hub $vers | toRawJson | toLiteral hub}}'
+patches:
+  - target:
+      version: v1
+      kind: Namespace
+      name: openshift-cluster-csi-drivers
+    patch: |-
+      $patch: delete
+      apiVersion: v1
+      kind: Namespace
+      metadata:
+        name: openshift-cluster-csi-drivers

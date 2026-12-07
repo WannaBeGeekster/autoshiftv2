@@ -1,0 +1,5 @@
+# smb-example is declared in _example.yaml and set to false in values.yaml: no policy may render it.
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: smb-example

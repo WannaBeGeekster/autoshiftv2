@@ -1,0 +1,10 @@
+# The operator deploys nothing until this ClusterCSIDriver exists: it is the documented post-install
+# step that turns on the CIFS/SMB CSI driver (controller Deployment, node DaemonSet, and the
+# smb.csi.k8s.io CSIDriver, all in openshift-cluster-csi-drivers). The name is fixed by the CRD enum.
+# musthave, so the fields the operator writes (operatorLogLevel, logLevel, status) are left alone.
+apiVersion: operator.openshift.io/v1
+kind: ClusterCSIDriver
+metadata:
+  name: smb.csi.k8s.io
+spec:
+  managementState: Managed

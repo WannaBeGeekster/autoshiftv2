@@ -1,0 +1,6 @@
+# openshift-cluster-csi-drivers belongs to the cluster storage operator. The shared operator-install
+# chart always emits its install Namespace; the policy's kustomization must drop it.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: openshift-cluster-csi-drivers

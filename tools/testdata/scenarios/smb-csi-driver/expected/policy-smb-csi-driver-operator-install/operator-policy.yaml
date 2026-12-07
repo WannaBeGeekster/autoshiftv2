@@ -1,0 +1,15 @@
+# The operator installs into the platform namespace with the label defaults. No operatorGroup
+# targetNamespaces: the operator supports only AllNamespaces.
+apiVersion: policy.open-cluster-management.io/v1beta1
+kind: OperatorPolicy
+metadata:
+  name: install-operator-smb-csi-driver
+spec:
+  operatorGroup:
+    namespace: openshift-cluster-csi-drivers
+    targetNamespaces: null
+  subscription:
+    name: smb-csi-driver-operator
+    namespace: openshift-cluster-csi-drivers
+    channel: stable
+    sourceNamespace: openshift-marketplace

@@ -11,9 +11,9 @@ metadata:
 # they live here and in placement.yaml only. ${CLUSTER_SET_SUFFIX} (versionedClusterSets tag,
 # usually empty) is appended to the managedClusterSet name the installed cluster joins.
 #
-# All 5 policies share one placement (cluster-type: hub + cluster-install: true) and are uniform
+# All policies share one placement (cluster-type: hub + cluster-install: true) and are uniform
 # enforce, so remediationAction is set in policyDefaults. The dependency chain
-# (prereqs -> secrets -> siteconfig/aws/vmware) is encoded per-policy.
+# (prereqs -> secrets -> siteconfig/aws/vmware/hypershift) is encoded per-policy.
 placementBindingDefaults:
   name: binding-policy-cluster-install
 policyDefaults:
@@ -73,5 +73,16 @@ policies:
       - path: manifests/vmware.yaml
     # A failed caRef check is a managed-cluster fail; strip the template dump in front of its text.
     # Other violations do not match the pattern and pass through unchanged.
+    customMessage:
+      noncompliant: '{{ regexReplaceAll "(?s).*error calling fail: " .DefaultMessage "" | trim }}'
+  # 6) Hosted control planes (KubeVirt) stack: HostedCluster, NodePools, ManagedCluster.
+  - name: policy-cluster-install-hypershift
+    dependencies:
+      - name: policy-cluster-install-prereqs
+      - name: policy-cluster-install-secrets
+    manifests:
+      - path: manifests/hypershift.yaml
+    # A failed caRef or trustBundleRefs check is a managed-cluster fail; strip the template dump in
+    # front of its text. Other violations do not match the pattern and pass through unchanged.
     customMessage:
       noncompliant: '{{ regexReplaceAll "(?s).*error calling fail: " .DefaultMessage "" | trim }}'

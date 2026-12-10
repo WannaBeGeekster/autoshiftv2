@@ -23,6 +23,7 @@ shared:
   - clusterSet
   - disconnected
   - hosts
+  - hypershift
   - images
   - networking
   - versionTag

@@ -274,6 +274,15 @@ Collects all errors and reports them together.
 {{- $validVsphereNodeKeys := list "replicas" "coresPerSocket" "cpus" "memoryMB" "osDisk" }}
 {{- $validVsphereHostKeys := list "role" "failureDomain" "networkDevice" }}
 {{- $validNetworkDeviceKeys := list "gateway" "ipAddrs" "nameservers" }}
+{{- $validHypershiftKeys := list "hostedClusterNamespace" "controlPlaneAvailabilityPolicy" "releaseImage" "fips" "networkType" "sshKeyRef" "sshPublicKey" "trustBundleRefs" "trustBundles" "networkAttachments" "nodePools" }}
+{{- $validHsAvailabilityPolicies := list "HighlyAvailable" "SingleReplica" }}
+{{- $validHsNetworkAttachKeys := list "name" "bridge" "type" "create" "config" }}
+{{- $validHsNodePoolKeys := list "name" "replicas" "template" "networkAttachments" }}
+{{- $validHsTemplateKeys := list "compute" "rootVolume" }}
+{{- $validHsComputeKeys := list "cores" "memory" }}
+{{- $validHsRootVolumeKeys := list "storageClass" "size" "accessModes" "volumeMode" }}
+{{- $validHsAccessModes := list "ReadWriteMany" "ReadWriteOnce" "ReadOnlyMany" "ReadWriteOncePod" }}
+{{- $validHsVolumeModes := list "Block" "Filesystem" }}
 
 {{- range $clusterName, $cluster := ($.Values.clusters | default dict) }}
   {{- $ci := (dig "config" "clusterInstall" dict $cluster) }}
@@ -284,7 +293,7 @@ Collects all errors and reports them together.
     {{- $path := (printf "cluster %s" $clusterName) }}
 
     {{/* Validate platform */}}
-    {{- $validPlatforms := list "baremetal" "aws" "vmware" }}
+    {{- $validPlatforms := list "baremetal" "aws" "vmware" "hypershift" }}
     {{- $platform := ($ci.platform | default "baremetal" | toString) }}
     {{- if not (has $platform $validPlatforms) }}
       {{- $errors = append $errors (printf "%s: clusterInstall.platform must be one of: %s (got: %s)" $path (join ", " $validPlatforms) $platform) }}
@@ -637,6 +646,139 @@ Collects all errors and reports them together.
       {{- end }}
     {{- end }}
     {{- end }}{{/* end vmware-specific validations */}}
+
+    {{/* ===== Hosted control planes (platform: hypershift) validations ===== */}}
+    {{- if eq $platform "hypershift" }}
+    {{- $hypershift := (dig "config" "hypershift" dict $cluster) }}
+    {{- if empty $hypershift }}
+      {{- $errors = append $errors (printf "%s: config.hypershift is required for platform 'hypershift'" $path) }}
+    {{- else }}
+      {{- range $key, $_ := $hypershift }}
+        {{- if not (has $key $validHypershiftKeys) }}
+          {{- $errors = append $errors (printf "%s: hypershift.%s is not a recognized field (valid: %s)" $path $key (join ", " $validHypershiftKeys)) }}
+        {{- end }}
+      {{- end }}
+      {{- if not $hypershift.hostedClusterNamespace }}
+        {{- $errors = append $errors (printf "%s: hypershift.hostedClusterNamespace is required" $path) }}
+      {{- end }}
+      {{- if hasKey $hypershift "controlPlaneAvailabilityPolicy" }}
+        {{- if not (has (toString $hypershift.controlPlaneAvailabilityPolicy) $validHsAvailabilityPolicies) }}
+          {{- $errors = append $errors (printf "%s: hypershift.controlPlaneAvailabilityPolicy %q is invalid (valid: %s)" $path (toString $hypershift.controlPlaneAvailabilityPolicy) (join ", " $validHsAvailabilityPolicies)) }}
+        {{- end }}
+      {{- end }}
+
+      {{/* SSH key reference */}}
+      {{- $hsSshKeyRef := ($hypershift.sshKeyRef | default dict) }}
+      {{- if not (empty $hsSshKeyRef) }}
+        {{- range $key, $_ := $hsSshKeyRef }}
+          {{- if not (has $key $validSshRefKeys) }}
+            {{- $errors = append $errors (printf "%s: hypershift.sshKeyRef.%s is not a recognized field (valid: %s)" $path $key (join ", " $validSshRefKeys)) }}
+          {{- end }}
+        {{- end }}
+        {{- if not (index $hsSshKeyRef "name") }}
+          {{- $errors = append $errors (printf "%s: hypershift.sshKeyRef.name is required" $path) }}
+        {{- end }}
+      {{- end }}
+
+      {{/* Trust bundle ConfigMap references */}}
+      {{- range $idx, $tbRef := ($hypershift.trustBundleRefs | default list) }}
+        {{- range $key, $_ := $tbRef }}
+          {{- if not (has $key $validSshRefKeys) }}
+            {{- $errors = append $errors (printf "%s: hypershift.trustBundleRefs[%d].%s is not a recognized field (valid: %s)" $path $idx $key (join ", " $validSshRefKeys)) }}
+          {{- end }}
+        {{- end }}
+        {{- if not (index $tbRef "name") }}
+          {{- $errors = append $errors (printf "%s: hypershift.trustBundleRefs[%d].name is required" $path $idx) }}
+        {{- end }}
+      {{- end }}
+
+      {{/* Network attachments */}}
+      {{- $hsNetAttachments := ($hypershift.networkAttachments | default dict) }}
+      {{- range $nadId, $nad := $hsNetAttachments }}
+        {{- range $key, $_ := $nad }}
+          {{- if not (has $key $validHsNetworkAttachKeys) }}
+            {{- $errors = append $errors (printf "%s: hypershift.networkAttachments.%s.%s is not a recognized field (valid: %s)" $path $nadId $key (join ", " $validHsNetworkAttachKeys)) }}
+          {{- end }}
+        {{- end }}
+        {{- if not (or (index $nad "bridge") (index $nad "config") (eq (toString (index $nad "create")) "false")) }}
+          {{- $errors = append $errors (printf "%s: hypershift.networkAttachments.%s needs bridge or config, or create: false for an existing one" $path $nadId) }}
+        {{- end }}
+      {{- end }}
+
+      {{/* Node pools */}}
+      {{- $hsNodePools := ($hypershift.nodePools | default dict) }}
+      {{- if empty $hsNodePools }}
+        {{- $errors = append $errors (printf "%s: hypershift.nodePools is required (at least one node pool)" $path) }}
+      {{- end }}
+      {{- range $poolId, $pool := $hsNodePools }}
+        {{- range $key, $_ := $pool }}
+          {{- if not (has $key $validHsNodePoolKeys) }}
+            {{- $errors = append $errors (printf "%s: hypershift.nodePools.%s.%s is not a recognized field (valid: %s)" $path $poolId $key (join ", " $validHsNodePoolKeys)) }}
+          {{- end }}
+        {{- end }}
+        {{- range $nadName := ((index $pool "networkAttachments") | default list) }}
+          {{- $known := false }}
+          {{- range $_, $nad := $hsNetAttachments }}
+            {{- if eq (toString (index $nad "name")) (toString $nadName) }}
+              {{- $known = true }}
+            {{- end }}
+          {{- end }}
+          {{- if not (or $known (hasKey $hsNetAttachments (toString $nadName))) }}
+            {{- $errors = append $errors (printf "%s: hypershift.nodePools.%s.networkAttachments entry %q is not in hypershift.networkAttachments" $path $poolId (toString $nadName)) }}
+          {{- end }}
+        {{- end }}
+        {{- $template := (index $pool "template" | default dict) }}
+        {{- range $key, $_ := $template }}
+          {{- if not (has $key $validHsTemplateKeys) }}
+            {{- $errors = append $errors (printf "%s: hypershift.nodePools.%s.template.%s is not a recognized field (valid: %s)" $path $poolId $key (join ", " $validHsTemplateKeys)) }}
+          {{- end }}
+        {{- end }}
+        {{- range $key, $_ := (index $template "compute" | default dict) }}
+          {{- if not (has $key $validHsComputeKeys) }}
+            {{- $errors = append $errors (printf "%s: hypershift.nodePools.%s.template.compute.%s is not a recognized field (valid: %s)" $path $poolId $key (join ", " $validHsComputeKeys)) }}
+          {{- end }}
+        {{- end }}
+        {{- $rootVolume := (index $template "rootVolume" | default dict) }}
+        {{- range $key, $_ := $rootVolume }}
+          {{- if not (has $key $validHsRootVolumeKeys) }}
+            {{- $errors = append $errors (printf "%s: hypershift.nodePools.%s.template.rootVolume.%s is not a recognized field (valid: %s)" $path $poolId $key (join ", " $validHsRootVolumeKeys)) }}
+          {{- end }}
+        {{- end }}
+        {{- if hasKey $rootVolume "volumeMode" }}
+          {{- if not (has (toString (index $rootVolume "volumeMode")) $validHsVolumeModes) }}
+            {{- $errors = append $errors (printf "%s: hypershift.nodePools.%s.template.rootVolume.volumeMode %q is invalid (valid: %s; use Filesystem for storage classes without block support, such as NFS)" $path $poolId (toString (index $rootVolume "volumeMode")) (join ", " $validHsVolumeModes)) }}
+          {{- end }}
+        {{- end }}
+        {{- if hasKey $rootVolume "accessModes" }}
+          {{- $am := index $rootVolume "accessModes" }}
+          {{- if or (not (kindIs "slice" $am)) (empty $am) }}
+            {{- $errors = append $errors (printf "%s: hypershift.nodePools.%s.template.rootVolume.accessModes must be a non-empty list (valid entries: %s)" $path $poolId (join ", " $validHsAccessModes)) }}
+          {{- else }}
+            {{- range $mode := $am }}
+              {{- if not (has (toString $mode) $validHsAccessModes) }}
+                {{- $errors = append $errors (printf "%s: hypershift.nodePools.%s.template.rootVolume.accessModes entry %q is invalid (valid: %s)" $path $poolId (toString $mode) (join ", " $validHsAccessModes)) }}
+              {{- end }}
+            {{- end }}
+          {{- end }}
+        {{- end }}
+      {{- end }}
+    {{- end }}
+
+    {{/* Required networking fields */}}
+    {{- if empty $networking }}
+      {{- $errors = append $errors (printf "%s: config.networking is required" $path) }}
+    {{- else }}
+      {{- if not (dig "clusterNetwork" "cidr" "" $networking) }}
+        {{- $errors = append $errors (printf "%s: networking.clusterNetwork.cidr is required" $path) }}
+      {{- end }}
+      {{- if not (dig "machineNetwork" "cidr" "" $networking) }}
+        {{- $errors = append $errors (printf "%s: networking.machineNetwork.cidr is required" $path) }}
+      {{- end }}
+      {{- if not $networking.serviceNetwork }}
+        {{- $errors = append $errors (printf "%s: networking.serviceNetwork is required" $path) }}
+      {{- end }}
+    {{- end }}
+    {{- end }}{{/* end hypershift-specific validations */}}
 
     {{/* ===== Baremetal-specific validations ===== */}}
     {{- if eq $platform "baremetal" }}

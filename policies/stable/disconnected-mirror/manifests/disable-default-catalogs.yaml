@@ -1,9 +1,15 @@
-# fromConfigMap fails the policy when rendered-config is missing, rather than rendering
+# OperatorHub/cluster with disableAllDefaultSources when config.disconnected.disableDefaultCatalogs is
+# true. fromConfigMap fails the policy when rendered-config is missing, rather than rendering
 # nothing and reporting Compliant.
+#
+# Skipped on a hosted control plane cluster (Infrastructure controlPlaneTopology External): the
+# hosted control plane owns its OperatorHub and reverts this, so cluster-install sets the same value
+# on the HostedCluster (spec.configuration.operatorhub) instead.
 object-templates-raw: |
   {{hub $configYaml := (fromConfigMap .PolicyMetadata.namespace (printf "%s.rendered-config" .ManagedClusterName) "config" | default "" | fromYaml | default dict) hub}}
   {{hub $disconnected := (index $configYaml "disconnected" | default dict) hub}}
   {{hub if eq (index $disconnected "disableDefaultCatalogs" | default false) true hub}}
+  {{- if ne (dig "status" "controlPlaneTopology" "" ((lookup "config.openshift.io/v1" "Infrastructure" "" "cluster") | default dict)) "External" }}
   - complianceType: musthave
     objectDefinition:
       apiVersion: config.openshift.io/v1
@@ -12,4 +18,5 @@ object-templates-raw: |
         name: cluster
       spec:
         disableAllDefaultSources: true
+  {{- end }}
   {{hub end hub}}

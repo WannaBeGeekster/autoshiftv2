@@ -1,0 +1,331 @@
+object-templates-raw: |
+  {{- $configMaps := (lookup "v1" "ConfigMap" "" "" "autoshift.io/rendered-config-map") | default dict }}
+  {{- range $_, $cm := ($configMaps.items | default list) }}
+  {{- $clusterName := (replace ".rendered-config" "" $cm.metadata.name) }}
+  {{- $mc := (lookup "cluster.open-cluster-management.io/v1" "ManagedCluster" "" $clusterName) | default dict }}
+  {{- $mcOwningNs := dig "metadata" "labels" "autoshift.io/owning-namespace" "" $mc }}
+  {{- $config := ($cm.data.config | fromYaml) }}
+  {{- $ci := (index $config "clusterInstall" | default dict) }}
+  {{- $platform := (index $ci "platform" | default "baremetal") }}
+  {{- if and (eq (index $ci "createCluster" | default "") "true") (eq $platform "hypershift") (not (empty (index $config "hypershift"))) (or (empty $mc) (eq $mcOwningNs $cm.metadata.namespace)) }}
+  {{- $baseDomain := (index $ci "baseDomain" | default "") }}
+  {{- if not $baseDomain }}
+  {{- $hubDNS := (lookup "config.openshift.io/v1" "DNS" "" "cluster") | default dict }}
+  {{- $baseDomain = (splitList "." (dig "spec" "baseDomain" "" $hubDNS) | rest | join ".") }}
+  {{- end }}
+  {{- $openshiftVersion := (index $ci "openshiftVersion") }}
+  {{- $cpuArch := (index $ci "cpuArch" | default "x86_64") }}
+  {{- $secretSourceNs := (index $ci "secretSourceNamespace" | default "cluster-install-secrets") }}
+  {{- $pullSecretRef := (index $ci "pullSecretRef") }}
+  {{- /* config.versionTag pins the clusterset to a specific release; otherwise this
+         deployment's own suffix is used. cluster-set-assignment applies the identical rule. */}}
+  {{- $versionTag := (printf "%v" (index $config "versionTag" | default "")) }}
+  {{- $csSuffix := "${CLUSTER_SET_SUFFIX}" }}
+  {{- if ne $versionTag "" }}{{- $csSuffix = printf "-%s" ($versionTag | replace "." "-" | replace "/" "-" | lower) }}{{- end }}
+  {{- $managedClusterSet := (printf "%s%s" (index $config "clusterSet" | default "default") $csSuffix) }}
+  {{- $hypershift := (index $config "hypershift" | default dict) }}
+  {{- $hostedClusterNamespace := (index $hypershift "hostedClusterNamespace" | default "clusters") }}
+  {{- /* HyperShift runs the control plane, and the KubeVirt worker VMs, in <namespace>-<name>. */}}
+  {{- $controlPlaneNamespace := (printf "%s-%s" $hostedClusterNamespace $clusterName) }}
+  {{- $availabilityPolicy := (index $hypershift "controlPlaneAvailabilityPolicy" | default "HighlyAvailable") }}
+  {{- /* The release image is hypershift.releaseImage, else the one of the ClusterImageSet that
+         policy-cluster-install-prereqs creates (mirror aware), else the public release. */}}
+  {{- $imageSet := (index $ci "clusterImageSet" | default (printf "openshift-image-set-%s" $openshiftVersion)) }}
+  {{- $releaseImage := (index $hypershift "releaseImage" | default "") }}
+  {{- if not $releaseImage }}
+  {{- $releaseImage = (dig "spec" "releaseImage" "" ((lookup "hive.openshift.io/v1" "ClusterImageSet" "" $imageSet) | default dict)) }}
+  {{- end }}
+  {{- if not $releaseImage }}
+  {{- $releaseImage = (printf "quay.io/openshift-release-dev/ocp-release:%s-%s" $openshiftVersion $cpuArch) }}
+  {{- end }}
+  {{- $fips := (eq (printf "%v" (index $hypershift "fips" | default false)) "true") }}
+  {{- $networkType := (index $hypershift "networkType" | default "OVNKubernetes") }}
+  {{- $sshPublicKey := (index $hypershift "sshPublicKey" | default "") }}
+  {{- $sshKeyRef := (index $hypershift "sshKeyRef" | default dict) }}
+  {{- if not (empty $sshKeyRef) }}
+  {{- $refName := (index $sshKeyRef "name") }}
+  {{- $refKey := (index $sshKeyRef "key" | default "ssh-publickey") }}
+  {{- $refNs := (index $sshKeyRef "namespace" | default $secretSourceNs) }}
+  {{- $sshPublicKey = (fromSecret $refNs $refName $refKey | base64dec) }}
+  {{- end }}
+  {{- $networking := (index $config "networking") }}
+  {{- $clusterNetwork := (index $networking "clusterNetwork") }}
+  {{- $machineNetwork := (index $networking "machineNetwork") }}
+  {{- $serviceNetwork := (index $networking "serviceNetwork") }}
+  {{- $nodePools := (index $hypershift "nodePools" | default dict) }}
+  {{- $networkAttachments := (index $hypershift "networkAttachments" | default dict) }}
+  {{- $disconnected := (index $config "disconnected" | default dict) }}
+  {{- $mirrorReg := (index $disconnected "mirrorRegistry" | default dict) }}
+  {{- $mirrorHost := (index $mirrorReg "host" | default "") }}
+  {{- $mirrorPath := (index $mirrorReg "path" | default "") }}
+  {{- $mirrorUrl := $mirrorHost }}
+  {{- if $mirrorPath }}
+  {{- $mirrorUrl = (printf "%s/%s" $mirrorHost $mirrorPath) }}
+  {{- end }}
+  {{- $mirrors := (index $mirrorReg "mirrors" | default list) }}
+  {{- $caTrustBundle := (index $mirrorReg "ca" | default "") }}
+  {{- $caRef := (index $mirrorReg "caRef" | default dict) }}
+  {{- if not (empty $caRef) }}
+  {{- $caRefNs := (index $caRef "namespace" | default $secretSourceNs) }}
+  {{- $caTrustBundle = (fromConfigMap $caRefNs (index $caRef "name") (index $caRef "key")) }}
+  {{- if not $caTrustBundle }}
+  {{- fail (printf "config.disconnected.mirrorRegistry.caRef: ConfigMap %s/%s has no key %s" $caRefNs (index $caRef "name") (index $caRef "key")) }}
+  {{- end }}
+  {{- end }}
+  {{- /* The additional trust bundle of the hosted cluster: the mirror registry CA, then the PEM
+         blocks of hypershift.trustBundles, then the ConfigMap keys named by trustBundleRefs. */}}
+  {{- $trustBundles := list }}
+  {{- if ne $caTrustBundle "" }}
+  {{- $trustBundles = append $trustBundles $caTrustBundle }}
+  {{- end }}
+  {{- range $_, $tb := (index $hypershift "trustBundles" | default list) }}
+  {{- if ne $tb "" }}
+  {{- $trustBundles = append $trustBundles $tb }}
+  {{- end }}
+  {{- end }}
+  {{- range $_, $tbRef := (index $hypershift "trustBundleRefs" | default list) }}
+  {{- $tbRefNs := (index $tbRef "namespace" | default $secretSourceNs) }}
+  {{- $tbRefKey := (index $tbRef "key" | default "ca-bundle.crt") }}
+  {{- $tb := (fromConfigMap $tbRefNs (index $tbRef "name") $tbRefKey) }}
+  {{- if not $tb }}
+  {{- fail (printf "config.hypershift.trustBundleRefs: ConfigMap %s/%s has no key %s" $tbRefNs (index $tbRef "name") $tbRefKey) }}
+  {{- end }}
+  {{- $trustBundles = append $trustBundles $tb }}
+  {{- end }}
+  {{- $combinedTrustBundle := join "\n" $trustBundles }}
+  {{- $psName := "" }}
+  {{- $psKey := ".dockerconfigjson" }}
+  {{- $psNs := $secretSourceNs }}
+  {{- if kindIs "string" $pullSecretRef }}
+  {{- $psName = $pullSecretRef }}
+  {{- else }}
+  {{- $psName = (index $pullSecretRef "name" | default "") }}
+  {{- $psKey = (index $pullSecretRef "key" | default ".dockerconfigjson") }}
+  {{- $psNs = (index $pullSecretRef "namespace" | default $secretSourceNs) }}
+  {{- end }}
+  - complianceType: musthave
+    objectDefinition:
+      apiVersion: v1
+      kind: Namespace
+      metadata:
+        name: {{ $hostedClusterNamespace }}
+  - complianceType: musthave
+    objectDefinition:
+      apiVersion: v1
+      kind: Secret
+      type: kubernetes.io/dockerconfigjson
+      metadata:
+        name: {{ $clusterName }}-pull-secret
+        namespace: {{ $hostedClusterNamespace }}
+      data:
+        .dockerconfigjson: {{ fromSecret $psNs $psName $psKey }}
+  {{- if ne $sshPublicKey "" }}
+  - complianceType: mustonlyhave
+    objectDefinition:
+      apiVersion: v1
+      kind: Secret
+      type: Opaque
+      metadata:
+        name: {{ $clusterName }}-ssh-key
+        namespace: {{ $hostedClusterNamespace }}
+      stringData:
+        id_rsa.pub: {{ $sshPublicKey | trim | quote }}
+  {{- end }}
+  {{- if ne $combinedTrustBundle "" }}
+  - complianceType: mustonlyhave
+    objectDefinition:
+      apiVersion: v1
+      kind: ConfigMap
+      metadata:
+        name: {{ $clusterName }}-trust-bundle
+        namespace: {{ $hostedClusterNamespace }}
+      data:
+        ca-bundle.crt: {{ $combinedTrustBundle | quote }}
+  {{- end }}
+  {{- /* A NetworkAttachmentDefinition is created in the HostedCluster namespace and in the control
+         plane namespace, where the KubeVirt worker VMs run. create: false references one that
+         already exists without managing it. */}}
+  {{- range $nadId, $nad := $networkAttachments }}
+  {{- $nadName := (index $nad "name" | default $nadId) }}
+  {{- if eq (printf "%v" (index $nad "create" | default "true")) "true" }}
+  {{- $nadConfig := (index $nad "config" | default "") }}
+  {{- range $_, $nadNs := (list $hostedClusterNamespace $controlPlaneNamespace) }}
+  - complianceType: mustonlyhave
+    objectDefinition:
+      apiVersion: k8s.cni.cncf.io/v1
+      kind: NetworkAttachmentDefinition
+      metadata:
+        name: {{ $nadName }}
+        namespace: {{ $nadNs }}
+      spec:
+        config: |
+    {{- if $nadConfig }}
+          {{ $nadConfig | trim | autoindent }}
+    {{- else }}
+          {
+            "cniVersion": "0.3.1",
+            "name": "{{ $nadName }}",
+            "type": "{{ index $nad "type" | default "ovs" }}",
+            "bridge": "{{ index $nad "bridge" }}"
+          }
+    {{- end }}
+  {{- end }}
+  {{- end }}
+  {{- end }}
+  {{- /* musthave: HyperShift fills in fields such as clusterID and infraID after creation and they
+         are immutable, so mustonlyhave, which strips every unlisted field, can never update the
+         object. No recreateOption: recreating a HostedCluster destroys the hosted cluster, so a
+         change to an immutable field stays NonCompliant instead. */}}
+  - complianceType: musthave
+    objectDefinition:
+      apiVersion: hypershift.openshift.io/v1beta1
+      kind: HostedCluster
+      metadata:
+        name: {{ $clusterName }}
+        namespace: {{ $hostedClusterNamespace }}
+        labels:
+          cluster.open-cluster-management.io/clusterset: {{ $managedClusterSet }}
+      spec:
+        release:
+          image: {{ $releaseImage }}
+        pullSecret:
+          name: {{ $clusterName }}-pull-secret
+    {{- if ne $sshPublicKey "" }}
+        sshKey:
+          name: {{ $clusterName }}-ssh-key
+    {{- end }}
+        networking:
+          clusterNetwork:
+            - cidr: {{ index $clusterNetwork "cidr" }}
+          serviceNetwork:
+            - cidr: {{ index $serviceNetwork 0 }}
+          machineNetwork:
+            - cidr: {{ index $machineNetwork "cidr" }}
+          networkType: {{ $networkType }}
+        fips: {{ $fips }}
+        dns:
+          baseDomain: {{ $baseDomain }}
+        controllerAvailabilityPolicy: {{ $availabilityPolicy }}
+        infrastructureAvailabilityPolicy: {{ $availabilityPolicy }}
+        platform:
+          type: KubeVirt
+          kubevirt:
+            baseDomainPassthrough: true
+        etcd:
+          managementType: Managed
+          managed:
+            storage:
+              type: PersistentVolume
+              persistentVolume:
+                size: 8Gi
+    {{- if ne $combinedTrustBundle "" }}
+        additionalTrustBundle:
+          name: {{ $clusterName }}-trust-bundle
+    {{- end }}
+    {{- if (gt (len $mirrors) 0) }}
+        imageContentSources:
+      {{- range $_, $entry := $mirrors }}
+      {{- $mirrorLoc := (index $entry "mirror" | default "") }}
+      {{- if $mirrorLoc }}
+      {{- $mirrorLoc = (printf "%s/%s" $mirrorHost $mirrorLoc) }}
+      {{- else }}
+      {{- $mirrorLoc = $mirrorUrl }}
+      {{- end }}
+          - source: {{ index $entry "source" }}
+            mirrors:
+              - {{ $mirrorLoc }}
+      {{- end }}
+    {{- end }}
+    {{- /* HyperShift owns the OperatorHub of a hosted cluster and syncs it from this field, so
+           disconnected.disableDefaultCatalogs is applied here rather than by disconnected-mirror.
+           Rendered only when the key is set, so false turns the default sources back on. */}}
+    {{- if hasKey $disconnected "disableDefaultCatalogs" }}
+        configuration:
+          operatorhub:
+            disableAllDefaultSources: {{ eq (printf "%v" (index $disconnected "disableDefaultCatalogs")) "true" }}
+    {{- end }}
+        services:
+          - service: APIServer
+            servicePublishingStrategy:
+              type: LoadBalancer
+          - service: OAuthServer
+            servicePublishingStrategy:
+              type: Route
+          - service: Konnectivity
+            servicePublishingStrategy:
+              type: Route
+          - service: Ignition
+            servicePublishingStrategy:
+              type: Route
+  {{- range $poolId, $pool := $nodePools }}
+  {{- $poolName := (index $pool "name" | default $poolId) }}
+  {{- $replicas := (index $pool "replicas" | default 2 | toInt) }}
+  {{- $template := (index $pool "template" | default dict) }}
+  {{- $compute := (index $template "compute" | default dict) }}
+  {{- $cores := (index $compute "cores" | default 4 | toInt) }}
+  {{- $rootVolume := (index $template "rootVolume" | default dict) }}
+  {{- /* ReadWriteMany so the worker VMs can live migrate. Block suits block storage such as Ceph
+         RBD; a storage class that offers only Filesystem, such as NFS, sets volumeMode: Filesystem. */}}
+  {{- $accessModes := (index $rootVolume "accessModes" | default (list "ReadWriteMany")) }}
+  {{- $poolNetworkAttachments := (index $pool "networkAttachments" | default list) }}
+  - complianceType: mustonlyhave
+    objectDefinition:
+      apiVersion: hypershift.openshift.io/v1beta1
+      kind: NodePool
+      metadata:
+        name: {{ $clusterName }}-{{ $poolName }}
+        namespace: {{ $hostedClusterNamespace }}
+      spec:
+        clusterName: {{ $clusterName }}
+        replicas: {{ $replicas }}
+        management:
+          autoRepair: true
+          upgradeType: Replace
+        platform:
+          type: KubeVirt
+          kubevirt:
+            compute:
+              cores: {{ $cores }}
+              memory: {{ index $compute "memory" | default "8Gi" }}
+            rootVolume:
+              persistent:
+              {{- if (index $rootVolume "storageClass") }}
+                storageClass: {{ index $rootVolume "storageClass" }}
+              {{- end }}
+                size: {{ index $rootVolume "size" | default "120Gi" }}
+                accessModes:
+                {{- range $_, $mode := $accessModes }}
+                  - {{ $mode }}
+                {{- end }}
+                volumeMode: {{ index $rootVolume "volumeMode" | default "Block" }}
+      {{- if (gt (len $poolNetworkAttachments) 0) }}
+            networkInterfaceMultiqueue: Enable
+            attachDefaultNetwork: true
+            additionalNetworks:
+        {{- range $_, $nadName := $poolNetworkAttachments }}
+              - name: {{ $nadName }}
+        {{- end }}
+      {{- end }}
+        release:
+          image: {{ $releaseImage }}
+  {{- end }}
+  {{- /* Registers the hosted cluster with Red Hat Advanced Cluster Management. musthave, so the
+         labels that cluster-labels and cluster-set-assignment stamp at runtime stay. */}}
+  - complianceType: musthave
+    objectDefinition:
+      apiVersion: cluster.open-cluster-management.io/v1
+      kind: ManagedCluster
+      metadata:
+        name: {{ $clusterName }}
+        labels:
+          cluster.open-cluster-management.io/clusterset: {{ $managedClusterSet }}
+          name: {{ $clusterName }}
+          vendor: OpenShift
+          cloud: BareMetal
+          hypershift.openshift.io/hosted-cluster: 'true'
+        annotations:
+          cluster.open-cluster-management.io/hypershiftdeployment: {{ $hostedClusterNamespace }}/{{ $clusterName }}
+      spec:
+        hubAcceptsClient: true
+  {{- end }}
+  {{- end }}

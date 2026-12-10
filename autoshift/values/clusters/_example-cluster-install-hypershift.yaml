@@ -1,0 +1,164 @@
+# ==============================================================================
+# Hosted Control Planes Cluster Install Example - Provision a KubeVirt Hosted Cluster
+# ==============================================================================
+# The control plane of the hosted cluster runs as pods on the hub, and its workers run as
+# OpenShift Virtualization virtual machines on the hub. Copy this file and rename it after your
+# cluster (e.g., my-hosted-cluster.yaml). Add it to the ArgoCD Application valueFiles to deploy.
+#
+# Usage in ArgoCD Application:
+#   valueFiles:
+#     - values/global.yaml
+#     - values/clustersets/hub.yaml
+#     - values/clustersets/managed.yaml
+#     - values/clusters/my-hosted-cluster.yaml    # <-- this file
+#
+# Prerequisites on the hub clusterset:
+#   - cluster-install: 'true'
+#   - hypershift: 'true'                  # enables the MCE hypershift component
+#   - hypershift-wildcard-routes: 'true'  # admits the *.apps wildcard route of KubeVirt clusters
+#   - openshift-virtualization: 'true'
+#   - a LoadBalancer provider for the hosted API server, for example metallb: 'true'
+#   - a storage class for the worker root volumes, ReadWriteMany for live migration
+#
+# Create the source secrets (references only; never put the content in values):
+#   oc create namespace cluster-install-secrets
+#   oc create secret generic default-pull-secret \
+#     -n cluster-install-secrets \
+#     --type=kubernetes.io/dockerconfigjson \
+#     --from-file=.dockerconfigjson=$HOME/pull-secret.json
+#   oc create secret generic default-ssh-key \
+#     -n cluster-install-secrets \
+#     --from-file=ssh-publickey=$HOME/.ssh/ocp-cluster.pub
+#
+# See docs/cluster-install.md for the full guide.
+# ==============================================================================
+
+clusters:
+  my-hosted-cluster:
+    config:
+      clusterSet: managed
+      # versionTag: '4.22'                          # optional clusterset version pinning
+
+      # =====================================================================
+      # Networking — SDN configuration of the hosted cluster
+      # =====================================================================
+      networking:
+        clusterNetwork:
+          cidr: 10.132.0.0/14
+          hostPrefix: 23
+        machineNetwork:                             # the network the worker VMs are on
+          cidr: 10.0.0.0/24
+        serviceNetwork:
+          - 172.31.0.0/16
+
+      # =====================================================================
+      # Cluster Install — install-specific config
+      # =====================================================================
+      clusterInstall:
+        createCluster: 'true'
+        platform: hypershift
+        baseDomain: example.com                      # optional; default: the hub's base domain
+        openshiftVersion: '4.22.8'
+        cpuArch: x86_64                              # default: x86_64
+        openshiftChannel: stable                     # ClusterImageSet channel label
+        # clusterImageSet: ''                        # optional, overrides openshiftVersion
+
+        # --- Secrets ---
+        # A secret name in secretSourceNamespace, or a reference with name, key and namespace.
+        pullSecretRef: 'default-pull-secret'
+        secretSourceNamespace: 'cluster-install-secrets'
+
+      # =====================================================================
+      # Hosted control planes — platform-specific config
+      # =====================================================================
+      hypershift:
+        hostedClusterNamespace: 'clusters'           # HostedCluster and NodePools; control plane in clusters-<name>
+        controlPlaneAvailabilityPolicy: 'HighlyAvailable'  # or SingleReplica
+        # releaseImage: 'quay.io/openshift-release-dev/ocp-release:4.22.8-x86_64'  # default: the ClusterImageSet
+        fips: false                                   # default: false
+        networkType: OVNKubernetes                    # default: OVNKubernetes
+
+        # SSH public key for the worker VMs: a secret reference, or sshPublicKey inline.
+        sshKeyRef:
+          name: 'default-ssh-key'
+          key: 'ssh-publickey'                       # default: ssh-publickey
+          namespace: 'cluster-install-secrets'       # default: secretSourceNamespace
+        # sshPublicKey: 'ecdsa-sha2-nistp521 AAAAE2...'
+
+        # Additional CA certificates for the hosted cluster, on top of the mirror registry CA.
+        # Public CA certificates can be inline; trustBundleRefs read a ConfigMap key.
+        # trustBundles:
+        #   - |
+        #     -----BEGIN CERTIFICATE-----
+        #     ...
+        #     -----END CERTIFICATE-----
+        # trustBundleRefs:
+        #   - name: 'corporate-ca'
+        #     key: 'ca-bundle.crt'                   # default: ca-bundle.crt
+        #     namespace: 'cluster-install-secrets'   # default: secretSourceNamespace
+
+        # NetworkAttachmentDefinitions for the worker VMs, created in hostedClusterNamespace and in
+        # the control plane namespace, where the VMs run. The bridge must exist on the hub nodes,
+        # for example an OVS bridge from the nmstate policy.
+        networkAttachments:
+          vm-network:
+            name: 'vm-network'
+            bridge: 'br-vm'
+            type: 'ovs'                               # default: ovs
+            create: true                              # default: true; false references an existing one
+          # custom-network:                           # raw CNI configuration
+          #   name: 'custom-network'
+          #   config: |
+          #     {
+          #       "cniVersion": "0.3.1",
+          #       "name": "custom-network",
+          #       "type": "bridge",
+          #       "bridge": "br-custom"
+          #     }
+
+        # NodePools: the worker VMs of the hosted cluster.
+        nodePools:
+          workers:
+            name: 'workers'
+            replicas: 2
+            template:
+              compute:
+                cores: 4                              # default: 4
+                memory: '16Gi'                        # default: 8Gi
+              rootVolume:
+                storageClass: 'ocs-storagecluster-ceph-rbd'  # default: the cluster's default class
+                size: '120Gi'                         # default: 120Gi
+                accessModes:                          # default [ReadWriteMany]: needed for live migration
+                  - ReadWriteMany
+                volumeMode: Block                     # default Block; Filesystem for NFS-backed classes
+            networkAttachments:                       # names from hypershift.networkAttachments
+              - 'vm-network'
+          # workers-large:
+          #   name: 'workers-large'
+          #   replicas: 1
+          #   template:
+          #     compute:
+          #       cores: 8
+          #       memory: '32Gi'
+
+      # =====================================================================
+      # Disconnected — optional, same as AWS, vSphere and bare metal
+      # =====================================================================
+      # The HostedCluster gets imageContentSources from mirrors and an additionalTrustBundle from
+      # the mirror registry CA. disableDefaultCatalogs sets
+      # spec.configuration.operatorhub.disableAllDefaultSources on the HostedCluster, because the
+      # hosted control plane owns the OperatorHub of the hosted cluster; false turns them back on.
+      # disconnected:
+      #   mirrorRegistry:
+      #     host: 'mirror.example.com:5000'
+      #     path: 'ocp'
+      #     caRef:                                   # reference a ConfigMap with the CA
+      #       name: 'cluster-ca-bundle'
+      #       key: 'ca-bundle.crt'
+      #       namespace: 'cluster-install-secrets'
+      #     mirrors:
+      #       - source: quay.io/openshift-release-dev/ocp-release
+      #         mirror: openshift/release-images
+      #       - source: quay.io/openshift-release-dev/ocp-v4.0-art-dev
+      #         mirror: openshift/release
+      #   disableDefaultCatalogs: true

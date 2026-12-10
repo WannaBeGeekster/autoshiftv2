@@ -475,6 +475,17 @@ metadata:
 spec:
   installed: false
 ---
+# ClusterImageSet — registers the kind so the hosted control planes release image
+# lookup (lookup ... ClusterImageSet "" $imageSet) resolves. Its name intentionally
+# does NOT match any example, so the lookup returns nil and the public release
+# image fallback renders.
+apiVersion: hive.openshift.io/v1
+kind: ClusterImageSet
+metadata:
+  name: stub-clusterimageset
+spec:
+  releaseImage: quay.example.com/openshift-release-dev/ocp-release:4.0.0-x86_64
+---
 # Deployment — registers apps/v1 Deployment
 apiVersion: apps/v1
 kind: Deployment

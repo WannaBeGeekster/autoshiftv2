@@ -2678,6 +2678,10 @@ hubClusterSets:
       acm-provisioning-database-size: 10Gi           # -> config.acm.provisioning.databaseSize
       acm-provisioning-filesystem-storage-size: 100Gi # -> config.acm.provisioning.filesystemStorageSize
       acm-provisioning-image-storage-size: 100Gi     # -> config.acm.provisioning.imageStorageSize
+      # Hosted control planes (KubeVirt hosted clusters). Needs openshift-virtualization, and a
+      # LoadBalancer provider such as MetalLB for the hosted API servers.
+      hypershift: 'false'                          # hub only — enables the MCE hypershift component
+      hypershift-wildcard-routes: 'false'          # hub only — WildcardsAllowed on the default IngressController; KubeVirt hosted clusters need it for *.apps
       # ACM Addon Tuning (for scale)
       acm-addon-tuning: 'true'
       # config-policy-controller tuning (annotations on ManagedClusterAddOn)

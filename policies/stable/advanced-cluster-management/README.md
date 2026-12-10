@@ -2,8 +2,8 @@
 
 This policy installs and configures Red Hat Advanced Cluster Management. Like every other policy it is
 rendered by **PolicyGenerator** (`kustomization.yaml` → `policy-generator-config.yaml`), generating the
-policies for operator install, MultiClusterHub, observability, search-storage, add-on tuning, and
-provisioning.
+policies for operator install, MultiClusterHub, observability, search-storage, add-on tuning,
+provisioning, and hosted control planes.
 
 The operator install uses the **shared `components/operator-install` chart** (like quay/odf/etc.) —
 `manifests/operator-install/kustomization.yaml`. Two things about the values it passes are worth noting:
@@ -77,6 +77,27 @@ oc create secret generic thanos-s3-credentials \
 ```
 
 Create that Secret on every hub that runs observability, including each intermediate hub. The policy reads `access-key` and `secret-key` from it. Bucket, endpoint, and TLS come from `thanosStorage`. Set `useClusterCA: true` when the endpoint should be verified with the hub cluster CA. NooBaa still splits its bucket coordinates and credentials across the ConfigMap and Secret its claim controller writes.
+
+## Hosted control planes
+
+`autoshift.io/hypershift: 'true'` on a hub places `policy-acm-hypershift`, which enables the
+`hypershift` component in `spec.overrides.components` of the `MultiClusterEngine`. That installs the
+HyperShift operator and the `hypershift-addon`, so the hub can host the control planes of hosted
+clusters. The hosted clusters themselves are provisioned by the `cluster-install` policy with
+`clusterInstall.platform: hypershift`.
+
+KubeVirt hosted clusters publish `*.apps.<hosted-cluster>` through a wildcard passthrough route on
+the hub. The default `IngressController` does not admit wildcard routes, so also set
+`autoshift.io/hypershift-wildcard-routes: 'true'` when the hub hosts KubeVirt clusters. The policy then
+sets `spec.routeAdmission.wildcardPolicy: WildcardsAllowed` with `musthave`, leaving the rest of the
+`IngressController` alone. This lets any namespace on the hub create wildcard routes for its own
+subdomain, which is why it is a separate label.
+
+```yaml
+labels:
+  hypershift: 'true'
+  hypershift-wildcard-routes: 'true'
+```
 
 ## Version pinning
 

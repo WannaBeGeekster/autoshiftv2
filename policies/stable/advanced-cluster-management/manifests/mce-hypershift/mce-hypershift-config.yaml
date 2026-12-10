@@ -1,0 +1,31 @@
+# Turns on the hypershift component of the MultiClusterEngine, which installs the HyperShift
+# operator and the hypershift-addon on this hub so it can host control planes for KubeVirt hosted
+# clusters. musthave merges the entry into spec.overrides.components and leaves the others alone.
+object-templates-raw: |
+  - complianceType: musthave
+    objectDefinition:
+      apiVersion: multicluster.openshift.io/v1
+      kind: MultiClusterEngine
+      metadata:
+        name: multiclusterengine
+      spec:
+        overrides:
+          components:
+            - name: hypershift
+              enabled: true
+  {{hub- if eq (index .ManagedClusterLabels "autoshift.io/hypershift-wildcard-routes" | default "false") "true" hub}}
+  # KubeVirt hosted clusters publish *.apps.<hosted-cluster> through a wildcard passthrough Route on
+  # this cluster's default router. Without WildcardsAllowed the Route is never admitted, every hosted
+  # application host gets this router's certificate and a 503, and the hosted install stalls on the
+  # console and ingress operators. musthave leaves the rest of the IngressController alone.
+  - complianceType: musthave
+    objectDefinition:
+      apiVersion: operator.openshift.io/v1
+      kind: IngressController
+      metadata:
+        name: default
+        namespace: openshift-ingress-operator
+      spec:
+        routeAdmission:
+          wildcardPolicy: WildcardsAllowed
+  {{hub- end hub}}

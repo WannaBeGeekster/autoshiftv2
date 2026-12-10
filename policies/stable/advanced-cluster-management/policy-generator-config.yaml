@@ -152,3 +152,12 @@ policies:
       - name: policy-acm-mch-install
     manifests:
       - path: test/acm-agentserviceconfig-test.yaml
+  # 7) Hosted control planes: the MCE hypershift component, and optionally wildcard route
+  #    admission on the default IngressController for KubeVirt hosted clusters.
+  - name: policy-acm-hypershift
+    placement:
+      placementPath: placement-hypershift.yaml
+    dependencies:
+      - name: policy-acm-mch-install
+    manifests:
+      - path: manifests/mce-hypershift

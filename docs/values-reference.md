@@ -172,6 +172,8 @@ created for the assisted-service's filesystem (logs, etc). Minimum 100GiB recomm
 | `acm-provisioning-image-storage-size` | string | `100Gi`            | `ImageStorage` defines the spec of the `PersistentVolumeClaim` to be
 created for each replica of the image service. Sized to hold the image catalog: 2GiB per `OSImage` entry. Red Hat recommends
 `100Gi` when the list is not pinned. Pin `config.acm.provisioning.osImages` to run a smaller volume. |
+| `hypershift`                | bool      | `false`                   | Enables the `hypershift` component of the `MultiClusterEngine`, so the hub can host control planes for hosted clusters. Needs OpenShift Virtualization, and a load balancer such as MetalLB for the API servers of the hosted clusters |
+| `hypershift-wildcard-routes` | bool     | `false`                   | With `hypershift`. Sets `routeAdmission.wildcardPolicy: WildcardsAllowed` on the default `IngressController`. KubeVirt hosted clusters publish `*.apps.<hosted-cluster>` through a wildcard passthrough route on the hub. Without this setting the route is not admitted, and the console and ingress of the hosted cluster stay unavailable. Any namespace on the hub can then create wildcard routes for its own subdomain |
 | `acm-channel`               | string    | `release-2.14`            |       |
 | `acm-version`               | string    | (optional)                | Specific CSV version for controlled upgrades |
 | `acm-source`                | string    | `redhat-operators`        |       |

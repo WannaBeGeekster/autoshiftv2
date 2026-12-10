@@ -278,6 +278,10 @@ type PipelineOptions struct {
 	// TestResources replaces the stubs otherwise loaded from testdataDir, for a caller that adds,
 	// replaces or removes some of them. Nil loads testdataDir.
 	TestResources []unstructured.Unstructured
+	// Include, when not nil, restricts the run to the discovered policies for which it returns
+	// true, such as "stable/cluster-install". Tests that assert on one policy use it to skip
+	// rendering and resolving the rest of the tree.
+	Include func(policy string) bool
 }
 
 // RunPipelineWithOptions is RunPipeline with caller-supplied stubs.
@@ -295,6 +299,15 @@ func RunPipelineWithOptions(
 	charts, err := discoverCharts(policiesDir)
 	if err != nil {
 		return nil, nil, fmt.Errorf("discover charts: %w", err)
+	}
+	if opts.Include != nil {
+		kept := charts[:0]
+		for _, c := range charts {
+			if opts.Include(c.policy) {
+				kept = append(kept, c)
+			}
+		}
+		charts = kept
 	}
 
 	tmpDir, err := os.MkdirTemp("", "autoshift-lint-*")

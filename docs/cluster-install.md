@@ -5,6 +5,7 @@ This guide covers provisioning OpenShift clusters by using AutoShift's cluster-i
 - **Baremetal**: Red Hat Advanced Cluster Management for Kubernetes Assisted Installer + SiteConfig operator
 - **AWS**: Hive `ClusterDeployment`, installer-provisioned infrastructure
 - **vSphere**: Hive `ClusterDeployment`, installer-provisioned infrastructure (VMware)
+- **Hosted control planes**: `HostedCluster` on the KubeVirt platform, with the control plane hosted on the hub (see [Hosted control planes](#hosted-control-planes))
 
 ## Overview
 
@@ -22,6 +23,9 @@ AutoShift provisions clusters through Red Hat Advanced Cluster Management polici
 
 **vSphere (`platform: vmware`):**
 3. **policy-cluster-install-vmware** - Creates Secrets (vCenter credentials, CA, pull secret, install-config), `ClusterDeployment`, `MachinePool`, and `ManagedCluster` for Hive installer-provisioned infrastructure install
+
+**Hosted control planes (`platform: hypershift`):**
+3. **`policy-cluster-install-hypershift`** - Creates Secrets, a trust bundle, `NetworkAttachmentDefinition` objects, the `HostedCluster`, its `NodePool` objects, and the `ManagedCluster`
 
 Each policy depends on the previous one being Compliant before it runs.
 
@@ -223,7 +227,7 @@ When `disconnected.mirrorRegistry` is configured:
 - **disconnected-mirror policy** reads the same config for:
   - `ImageDigestMirrorSet` and `ImageContentSourcePolicy` (ICSP) — redirects image pulls from source registries to mirror
   - `CatalogSources` — mirrored operator catalogs
-  - OperatorHub disable — disables default catalog sources
+  - OperatorHub disable: disables default catalog sources (`disableDefaultCatalogs`). On a hosted control plane cluster this step is skipped, because the hosted control plane owns the `OperatorHub` of the hosted cluster. The `cluster-install` policy sets `spec.configuration.operatorhub.disableAllDefaultSources` on the `HostedCluster` from the same value instead
   - **Registry CA trust**: creates a ConfigMap in `openshift-config` with the CA and patches `image.config.openshift.io/cluster` so the managed cluster trusts the mirror registry postinstall
 - **Red Hat Advanced Cluster Management provisioning policy** reads the hub's disconnected config for:
   - `mirrorRegistryRef` on `AgentServiceConfig` — so the Assisted Installer trusts the mirror
@@ -273,7 +277,7 @@ Install-specific configuration. The `createCluster: 'true'` flag triggers provis
 ```yaml
 clusterInstall:
   createCluster: 'true'              # Required - triggers provisioning
-  platform: baremetal                 # 'baremetal' (default), 'aws', or 'vmware'
+  platform: baremetal                 # 'baremetal' (default), 'aws', 'vmware', or 'hypershift'
   baseDomain: example.com
   openshiftVersion: '4.22.8'
   cpuArch: x86_64                    # default: x86_64
@@ -801,8 +805,10 @@ The policy dependency chain prevents partial deployments:
 
 ```
                                                  /--> siteconfig (baremetal)
+                                                |---> cluster-install-aws (aws)
 prereqs (Compliant) --> secrets (Compliant) --<
-                                                 \--> cluster-install-aws (aws)
+                                                |---> cluster-install-vmware (vmware)
+                                                 \--> cluster-install-hypershift (hypershift)
 ```
 
 - If source secrets do not exist, the secrets policy stays **`NonCompliant`** and siteconfig never runs
@@ -823,6 +829,7 @@ AutoShift validates cluster-install configuration at Helm render time through `_
 - **operating system images**: `openshiftVersion`, `version`, `url` required for each `osImage` entry
 - **`rootDeviceHints`**: Only valid hint keys accepted
 - **Networking**: Interface types, modes, VLAN base references, static IP addresses validated
+- **Hosted control planes**: `config.hypershift` with `hostedClusterNamespace` and at least one node pool, known keys only, availability policy, root volume access and volume modes, node pool network attachments that exist in `hypershift.networkAttachments`, and the `networking` CIDRs
 
 Test your config locally before deploying:
 
@@ -1032,3 +1039,154 @@ oc get managedcluster my-aws-cluster
 | `ClusterDeployment` stuck | Check provision pod logs: `oc logs -n <cluster> <provision-pod> -c hive` |
 | Install-config validation error | Check the install-config secret: `oc get secret <cluster>-install-config -n <cluster> -o jsonpath='{.data.install-config\.yaml}' \| base64 -d` |
 | Release image not found | Verify `ClusterImageSet` exists: `oc get clusterimageset` |
+
+## Hosted control planes
+
+With `platform: hypershift`, the control plane of the new cluster runs as pods on the hub, and its workers run as OpenShift Virtualization virtual machines on the hub. The hosted cluster has no control plane nodes of its own, so it starts faster and costs less than a standalone cluster.
+
+### Hosted control planes architecture
+
+`policy-cluster-install-hypershift` depends on the prereqs and secrets policies and creates, for each cluster with `platform: hypershift`:
+
+| Resource | Namespace | Purpose |
+|---|---|---|
+| `Namespace` | `hypershift.hostedClusterNamespace` | Holds the `HostedCluster`, its `NodePool` objects, and their secrets |
+| `Secret` `<cluster>-pull-secret` | `hostedClusterNamespace` | Pull secret, copied from `clusterInstall.pullSecretRef` |
+| `Secret` `<cluster>-ssh-key` | `hostedClusterNamespace` | SSH public key of the worker virtual machines, when one is set |
+| `ConfigMap` `<cluster>-trust-bundle` | `hostedClusterNamespace` | Additional trust bundle: the mirror registry CA plus `trustBundles` and `trustBundleRefs` |
+| `NetworkAttachmentDefinition` | `hostedClusterNamespace` and `<hostedClusterNamespace>-<cluster>` | Secondary networks for the worker virtual machines, which run in the control plane namespace |
+| `HostedCluster` | `hostedClusterNamespace` | The hosted control plane, on the `KubeVirt` platform |
+| `NodePool` `<cluster>-<pool>` | `hostedClusterNamespace` | One per entry in `hypershift.nodePools` |
+| `ManagedCluster` | cluster scoped | Imports the hosted cluster into Red Hat Advanced Cluster Management |
+
+The `HostedCluster` is applied with `musthave` and has no `recreateOption`. The hosted control planes operator fills in immutable fields such as `clusterID` and `infraID` after creation, so `mustonlyhave` could never update the object, and recreating a `HostedCluster` destroys the hosted cluster. A change to an immutable field therefore stays `NonCompliant` with a message, rather than rebuilding the cluster.
+
+### Hosted control planes prerequisites
+
+On the hub clusterset:
+
+```yaml
+labels:
+  cluster-install: 'true'
+  hypershift: 'true'                    # MCE hypershift component
+  hypershift-wildcard-routes: 'true'    # admits the *.apps wildcard route of KubeVirt clusters
+  openshift-virtualization: 'true'
+  metallb: 'true'                       # or another LoadBalancer provider
+```
+
+- `hypershift: 'true'` places `policy-acm-hypershift`, which enables the `hypershift` component of the `MultiClusterEngine`.
+- The API server of each hosted cluster is published through a `LoadBalancer` service, so the hub needs a load balancer provider, such as MetalLB with an address pool.
+- The `*.apps.<cluster>.<baseDomain>` traffic of a KubeVirt hosted cluster goes through a wildcard passthrough route on the hub. The default `IngressController` rejects wildcard routes, so set `hypershift-wildcard-routes: 'true'`.
+- The worker root volumes need a storage class. `ReadWriteMany` with `volumeMode: Block`, for example Ceph RBD, lets the virtual machines live migrate.
+- A bridge on the hub nodes for each entry in `networkAttachments`, for example an OVS bridge from the nmstate policy.
+
+### Hosted control planes configuration
+
+The full example is `autoshift/values/clusters/_example-cluster-install-hypershift.yaml`.
+
+```yaml
+clusters:
+  my-hosted-cluster:
+    config:
+      clusterSet: managed
+      networking:
+        clusterNetwork:
+          cidr: 10.132.0.0/14
+          hostPrefix: 23
+        machineNetwork:
+          cidr: 10.0.0.0/24
+        serviceNetwork:
+          - 172.31.0.0/16
+      clusterInstall:
+        createCluster: 'true'
+        platform: hypershift
+        baseDomain: example.com
+        openshiftVersion: '4.22.8'
+        pullSecretRef: 'default-pull-secret'
+        secretSourceNamespace: 'cluster-install-secrets'
+      hypershift:
+        hostedClusterNamespace: 'clusters'
+        controlPlaneAvailabilityPolicy: 'HighlyAvailable'
+        sshKeyRef:
+          name: 'default-ssh-key'
+          key: 'ssh-publickey'
+        networkAttachments:
+          vm-network:
+            name: 'vm-network'
+            bridge: 'br-vm'
+        nodePools:
+          workers:
+            name: 'workers'
+            replicas: 2
+            template:
+              compute:
+                cores: 4
+                memory: '16Gi'
+              rootVolume:
+                size: '120Gi'
+            networkAttachments:
+              - 'vm-network'
+```
+
+`config.hypershift` fields:
+
+| Field | Required | Default | Description |
+|-------|----------|---------|-------------|
+| `hostedClusterNamespace` | Yes | | Namespace of the `HostedCluster` and `NodePool` objects. The control plane runs in `<hostedClusterNamespace>-<cluster>` |
+| `controlPlaneAvailabilityPolicy` | No | `HighlyAvailable` | `HighlyAvailable` or `SingleReplica`. Sets both the controller and the infrastructure availability policy |
+| `releaseImage` | No | the `ClusterImageSet` | Release image of the control plane and the node pools. Unset uses the release image of the `ClusterImageSet` that the prereqs policy creates, which follows the mirror registry when one is configured |
+| `fips` | No | `false` | FIPS mode |
+| `networkType` | No | `OVNKubernetes` | Network plugin of the hosted cluster |
+| `sshKeyRef` | No | | Secret reference with `name`, `key` (default `ssh-publickey`), and `namespace` (default `secretSourceNamespace`) |
+| `sshPublicKey` | No | | Inline SSH public key, used when `sshKeyRef` is not set |
+| `trustBundles` | No | | List of inline PEM CA certificates added to the additional trust bundle |
+| `trustBundleRefs` | No | | List of ConfigMap references with `name`, `key` (default `ca-bundle.crt`), and `namespace` (default `secretSourceNamespace`). A missing key fails the policy |
+| `networkAttachments` | No | | Map of `NetworkAttachmentDefinition` entries with `name`, `bridge`, `type` (default `ovs`), `create` (default `true`), and an optional raw CNI `config` |
+| `nodePools` | Yes | | Map of node pools, at least one |
+
+Each node pool takes `name`, `replicas` (default `2`), `networkAttachments` (names from `hypershift.networkAttachments`), and a `template`:
+
+| Field | Default | Description |
+|-------|---------|-------------|
+| `compute.cores` | `4` | Virtual CPU cores for each worker |
+| `compute.memory` | `8Gi` | Memory for each worker |
+| `rootVolume.storageClass` | the default storage class | Storage class of the root volume |
+| `rootVolume.size` | `120Gi` | Size of the root volume |
+| `rootVolume.accessModes` | `[ReadWriteMany]` | `ReadWriteMany` is needed for live migration |
+| `rootVolume.volumeMode` | `Block` | Set `Filesystem` for a storage class without block support, such as NFS |
+
+`networking` is required. `clusterNetwork.cidr`, `machineNetwork.cidr`, and the first `serviceNetwork` entry become the networking of the `HostedCluster`. Pick ranges that do not overlap with the networks of the hub.
+
+### Hosted control planes in a disconnected environment
+
+The `HostedCluster` reads the same `disconnected` block as the other platforms:
+
+- `mirrorRegistry.mirrors` become `spec.imageContentSources`. A `mirror` is a path under `host`, and an entry without `mirror` uses `host/path`, the same rule as the install-config of the other platforms.
+- `mirrorRegistry.ca` or `caRef` goes into the `<cluster>-trust-bundle` ConfigMap that `spec.additionalTrustBundle` references.
+- `disableDefaultCatalogs` sets `spec.configuration.operatorhub.disableAllDefaultSources`. The hosted control plane owns the `OperatorHub` of the hosted cluster and reverts changes made inside it, so the disconnected-mirror policy skips `OperatorHub` on a hosted cluster, where the `Infrastructure` resource reports `controlPlaneTopology: External`. Setting the key to `false` turns the default sources back on, and leaving it unset leaves `spec.configuration` alone.
+
+### Monitoring a hosted cluster
+
+```bash
+# Policy status
+oc get policy -n policies-autoshift | grep cluster-install
+
+# Hosted cluster and node pools
+oc get hostedcluster,nodepool -n clusters
+
+# Control plane pods and worker virtual machines
+oc get pods,vmi -n clusters-my-hosted-cluster
+
+# Import into Red Hat Advanced Cluster Management
+oc get managedcluster my-hosted-cluster
+```
+
+### Hosted control planes troubleshooting
+
+| Issue | Solution |
+|-------|----------|
+| `policy-acm-hypershift` not placed | Check `hypershift: 'true'` on the hub clusterset |
+| `HostedCluster` reports immutable fields not matching | A field that cannot change after creation was edited in values. Revert it, or delete and re-create the hosted cluster deliberately |
+| Console and ingress of the hosted cluster unavailable | Set `hypershift-wildcard-routes: 'true'` on the hub so that the wildcard route is admitted |
+| API server `LoadBalancer` service stays pending | Configure a load balancer provider on the hub, such as a MetalLB address pool |
+| Worker virtual machines do not start | Check the storage class and access mode of `rootVolume`, and that the bridge of each `NetworkAttachmentDefinition` exists on the hub nodes |

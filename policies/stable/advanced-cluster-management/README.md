@@ -82,7 +82,7 @@ Create that Secret on every hub that runs observability, including each intermed
 
 `autoshift.io/hypershift: 'true'` on a hub places `policy-acm-hypershift`, which enables the
 `hypershift` component in `spec.overrides.components` of the `MultiClusterEngine`. That installs the
-HyperShift operator and the `hypershift-addon`, so the hub can host the control planes of hosted
+hosted control planes operator and the `hypershift-addon`, so the hub can host the control planes of hosted
 clusters. The hosted clusters themselves are provisioned by the `cluster-install` policy with
 `clusterInstall.platform: hypershift`.
 
